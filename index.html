@@ -173,6 +173,23 @@ textarea{font:inherit;font-size:16px;color:var(--ink);background:var(--bg);borde
 .tabs button svg{width:22px;height:22px;stroke:currentColor;fill:none;stroke-width:1.8}
 .tabs button[aria-current="page"]{color:var(--accent);font-weight:700}
 
+/* 今のタイミング・サイン・AIの解説 */
+.timing{border-radius:10px;padding:8px 12px;border-left:4px solid var(--hold);background:var(--hold-soft);font-size:14px;display:grid;gap:2px}
+.timing p{margin:0}
+.timing.good{border-left-color:var(--buy);background:var(--buy-soft)}
+.timing.bad{border-left-color:var(--sell);background:var(--sell-soft)}
+.timing.wait{border-left-color:var(--warn);background:var(--warn-soft)}
+.signs{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.sign{border:1px solid var(--line);border-radius:8px;padding:6px 10px}
+.sign p{margin:2px 0 0}
+.sign.s-up b{color:var(--buy)}
+.sign.s-down b{color:var(--sell)}
+.ai-ask{border-top:1px dashed var(--line);padding-top:8px}
+.ai-answer{display:grid;gap:6px;margin-top:6px}
+.ai-answer p,.ai-answer ul{margin:0}
+.spin{display:inline-block;width:12px;height:12px;border:2px solid var(--line);border-top-color:var(--accent);border-radius:50%;vertical-align:-2px}
+@media (prefers-reduced-motion:no-preference){.spin{animation:spin .8s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}}
+
 /* sheet & toast */
 [hidden]{display:none!important}   /* これがないと、閉じているはずの確認画面が透明な幕として全体を覆い、ボタンが押せなくなる */
 .sheet{position:fixed;inset:0;background:rgba(10,14,20,.45);display:flex;align-items:flex-end;justify-content:center;z-index:20}
@@ -318,16 +335,11 @@ let MKT=null;
 const autoOf=i=>(MKT&&MKT.items&&MKT.items[i.id])||null;
 const priceOf=i=>{const a=autoOf(i);return a&&a.price!=null?a.price:i.price;};
 const fxRate=()=>(MKT&&MKT.usdjpy)?MKT.usdjpy:state.settings.usdjpy;
-/* AIの判定は無料枠(1日20回)のため、毎日全銘柄はできない。3日以内のものだけ使う */
-const AI_MAX_AGE=3;
-function aiAge(A){if(!A||!A.date||!MKT||!MKT.updated)return null;return Math.round((new Date(MKT.updated.slice(0,10))-new Date(A.date))/864e5);}
-function aiOf(a){const A=a&&a.ai;const d=aiAge(A);return A&&d!=null&&d<=AI_MAX_AGE?A:null;}
-/* 実データがあれば実データを使う。ニュースの話題度(buzz)はAI由来 */
+/* 2026-12-01 取締役決定: 毎朝の判定はAIを使わず指標だけで行う。AIは「AIに詳しく聞く」を押した銘柄だけ */
 function metricsOf(i){
   const a=autoOf(i);const sm=i.sig&&i.sig.m;
-  if(!a)return sm?Object.assign({},sm,{real:false,aiLong:i.sig.ai.long}):null;
-  const A=aiOf(a);
-  return Object.assign({},a,{real:true,buzz:A?A.buzz:null,aiLong:A?A.long:null});
+  if(!a)return sm?Object.assign({},sm,{real:false}):null;
+  return Object.assign({},a,{real:true});
 }
 const mdDate=d=>d?`${+d.slice(5,7)}月${+d.slice(8,10)}日`:'';
 function dataStatus(){
@@ -370,43 +382,43 @@ function ledger(){
 }
 const monthTrades=()=>state.trades.filter(t=>t.date.slice(0,7)===monthStr()).length;
 
-/* ---------- signal: technical + AI market view, weighted by style ---------- */
+/* ---------- 判定: 指標だけで行う(AIは使わない。2026-12-01 取締役決定) ----------
+   点数(−2〜+2)は fetch_data.py が「流れ・勢い・高値・市場平均との比較・押し目」など複数の角度から計算 */
 function computeSignal(inst,styleKey){
   const a=autoOf(inst);
-  if(a&&a.tech){
-    /* 実データの判定: テクニカルは fetch_data.py が計算。AI市況判定(a.ai)は段階4から */
-    const st=inst.market==='fund'?'long':styleKey;const W=STYLES[st];const t=a.tech[st];
-    const tech=t.score;const A=aiOf(a);
-    const ai=A?(st==='short'?A.short:st==='long'?A.long:(A.short+A.long)/2):null;
-    const notes=[];let aw=A?W.aw:0;
-    if(inst.market==='fund')notes.push('投資信託は、選んだスタイルに関係なく長期の基準で判定します。');
-    if(!A&&inst.market==='fund'){}
-    else if(!A&&a.ai)notes.push(`AIの判定が${aiAge(a.ai)}日前のもので古いため、数値(テクニカル)だけで判定しています。`);
-    else if(!A)notes.push('この銘柄はまだAIの市況判定がありません。数値(テクニカル)だけで判定しています。');
-    else if(A.conf==='低'){aw=aw/2;notes.push('AIの確信度が低いため、AIの比率を半分にしました。');}
-    const tw=1-aw;const total=tech*tw+(ai||0)*aw;
-    let kind=total>=0.8?'buy':total<=-0.8?'sell':'hold';
-    const overheated=a.rsi14!=null&&a.rsi14>=70;
-    if(A&&A.severe){kind='sell';notes.push('重大な悪材料があるため、数値に関係なく「売り検討・買い見送り」にしました。');}
-    else if(A&&tech*ai<0){kind='hold';notes.push('数値とAIの判断が逆を向いているため「様子見」にしました。');}
-    else if(kind==='buy'&&overheated){kind='hold';notes.push(`RSIが${a.rsi14}で買われすぎのため、「買い検討」にしていません。`);}
-    if(inst.market==='fund'&&kind==='sell')kind='hold';
-    return{kind,label:KIND[kind],tech,ai,tw,aw,total,notes,st,conf:A?A.conf:null,reason:A?A.reason:'',techWhy:t.why,sample:false,aiInfo:A};
-  }
-  const s=inst.sig;
-  if(!s)return{kind:'none',label:'データ待ち',notes:['株価の自動取得(段階2)とシグナル計算(段階3)が終わると表示されます。']};
-  const st=inst.market==='fund'?'long':styleKey;const W=STYLES[st];
-  const tech=s.tech[st];
-  const ai=st==='short'?s.ai.short:st==='long'?s.ai.long:(s.ai.short+s.ai.long)/2;
-  const notes=[];let aw=W.aw;
+  const st=inst.market==='fund'?'long':styleKey;
+  let tech,why=null,rsiV=null,sample=false;
+  if(a&&a.tech){tech=a.tech[st].score;why=a.tech[st].why;rsiV=a.rsi14;}
+  else if(inst.sig){tech=inst.sig.tech[st];sample=true;rsiV=inst.sig.overheated?75:null;}
+  else return{kind:'none',label:'データ待ち',notes:['毎朝の自動取得の対象に入ると、判定が表示されます。']};
+  const notes=[];const total=tech;
   if(inst.market==='fund')notes.push('投資信託は、選んだスタイルに関係なく長期の基準で判定します。');
-  if(s.ai.conf==='低'){aw=aw/2;notes.push('AIの確信度が低いため、AIの比率を半分にしました。');}
-  const tw=1-aw;const total=tech*tw+ai*aw;
   let kind=total>=0.8?'buy':total<=-0.8?'sell':'hold';
-  if(s.severe){kind='sell';notes.push('重大な悪材料があるため、数値に関係なく「売り検討・買い見送り」にしました。');}
-  else if(tech*ai<0){kind='hold';notes.push('数値とAIの判断が逆を向いているため「様子見」にしました。');}
-  else if(kind==='buy'&&s.overheated){kind='hold';notes.push('買われすぎのため、AIが好材料と判断しても「買い検討」にしていません。');}
-  return{kind,label:KIND[kind],tech,ai,tw,aw,total,notes,st,conf:s.ai.conf,reason:s.reason,sample:s.sample};
+  if(kind==='buy'&&rsiV!=null&&rsiV>=70){kind='hold';notes.push(`RSIが${rsiV}で買われすぎのため、「買い検討」にしていません(飛びつき買いを避けるため)。`);}
+  if(inst.market==='fund'&&kind==='sell')kind='hold';
+  return{kind,label:KIND[kind],tech,total,notes,st,techWhy:why,sample};
+}
+/* 初心者向けの「今のタイミング」 */
+const TIMING={buy:['買いの検討に良いタイミング','good'],hold:['今は待つのがよさそう','wait'],sell:['注意:買いは見送り、持っていれば売りも検討','bad']};
+function signList(a){
+  if(!a||!a.signs||!a.signs.length||!MKT||!MKT.signInfo)return'';
+  const info=MKT.signInfo,stats=MKT.signStats||{},base=stats._base;
+  const rows=a.signs.map(k=>{const x=info[k];if(!x)return'';const s=stats[k];
+    const edge=s&&base?s.up-base.up:null;
+    const trust=edge==null?'':edge>=2?'過去は効いた':edge<=-2?'過去は逆に動きがち':'過去の効き目ははっきりしない';
+    return `<li class="sign ${x.dir>0?'s-up':'s-down'}"><b>${x.dir>0?'▲':'▼'} ${esc(x.name)}</b>${x.scored?' <span class="chip">判定に使用</span>':' <span class="chip">参考</span>'}
+      <p class="small">${esc(x.text)}</p>
+      ${s&&base?`<p class="small muted">過去2年の候補銘柄で、このサインのあと1か月で上がった割合 <b class="num">${s.up}%</b>(全体の平均 ${base.up}%)・${trust}</p>`:''}</li>`;}).join('');
+  return `<span class="label">いま出ている値動きのサイン</span><ul class="signs">${rows}</ul>`;
+}
+function timingBox(i,r){
+  const a=autoOf(i);if(!a||r.kind==='none')return'';
+  const [txt,cls]=TIMING[r.kind];const cur=i.market==='us'?'ドル':'円';
+  const f=v=>Number(v).toLocaleString('ja-JP',{maximumFractionDigits:i.market==='us'?2:0});
+  const dip=(a.signs||[]).includes('dip');
+  return `<div class="timing ${cls}"><b>${STYLES[r.st].label}で見ると:${txt}</b>${dip?' <span class="chip">押し目</span>':''}
+    <p class="small">指標の点数 <b class="num">${r.total>0?'+':''}${r.total.toFixed(1)}</b>(−2〜+2)。良い点・気になる点は下の「判定の根拠」で見られます。</p>
+    ${a.tp&&i.market!=='fund'?`<p class="small">値動きに合わせた目安(数日〜数週間の売買向け):利確 <b class="num">${f(a.tp)}${cur}</b>・損切り <b class="num">${f(a.sl)}${cur}</b><span class="muted">(1日の平均の値幅 ${a.atr}% をもとに計算。小林さんのコードの考え方)</span></p>`:''}</div>`;
 }
 
 /* ---------- style fit & ranking ---------- */
@@ -422,13 +434,13 @@ const FACTORS={
     ['注目度(出来高)',.20,['volx'],m=>[lin(m.volx,.8,1.8),`直近5日の出来高が普段の${m.volx}倍`]],
     ['売買のしやすさ',.15,['liq'],m=>[m.liq>=500?1:m.liq>=100?.5:m.liq>=20?0:-1,`1日の売買代金 約${oku(m.liq)}億円`]],
     ['決算までの日数',.10,['earn'],m=>[m.earn<=7?-1:m.earn<=21?0:.3,`決算発表まで約${m.earn}日${m.earn<=7?'(発表の前後は乱高下しやすい)':''}`]],
-    ['ニュースの話題度',.10,['buzz'],m=>[m.buzz,`AIが見たニュース${m.real?'':'(サンプル)'}:${m.buzz>0?'良い話題が多い':m.buzz<0?'悪い話題が多い':'目立った話題なし'}`]]
+    ['1年の高値への近さ',.10,['dd'],m=>[lin(m.dd,-30,0),`1年の高値から${m.dd}%(高値に近いほど上昇の勢いが続きやすい)`]]
   ],
   mid:[
     ['上昇の流れ',.25,['r3m','r1y'],m=>[(lin(m.r3m,-15,20)+lin(m.r1y,-20,40))/2,`3か月 ${fp(m.r3m)}・1年 ${fp(m.r1y)}`]],
     ['業績の伸び',.25,['epsg'],m=>[lin(m.epsg,-10,30),`直近の増益率(前年同期比)${fp(m.epsg)}`]],
     ['200日線との位置',.15,['ma200'],m=>{const d=m.ma200;const s=d>=0&&d<=20?1:d>20&&d<=40?0:d>40?-.5:d>=-10?0:-1;return[s,`200日線より${Math.abs(d)}%${d>=0?'上':'下'}${d>20?'(上がりすぎ気味)':d<-10?'(下落の流れ)':''}`];}],
-    ['業界の追い風',.20,['aiLong'],m=>[m.aiLong/2,`AIの見立て(業界・中長期の材料${m.real?'':'・サンプル'}):${m.aiLong>0?'追い風':m.aiLong<0?'向かい風':'中立'}`]],
+    ['市場平均との比較',.20,['rs3m'],m=>[lin(m.rs3m,-15,15),`3か月の上昇率が市場平均(${m.market==='us'?'S&P500':'日経平均'})より${m.rs3m>=0?'+':''}${m.rs3m}ポイント`]],
     ['値動きの程よさ',.15,['vol'],m=>[m.vol>60?-.5:m.vol>=25?.5:0,`年率${m.vol}%${m.vol>60?'(大きすぎて数か月持つのは疲れやすい)':''}`]]
   ],
   long:[
@@ -455,7 +467,7 @@ function styleFit(inst,st){
     const res=fn(m,inst);factors.push({label,w,s:Math.round(res[0]*100)/100,why:res[1]});});
   const tw=factors.reduce((a,x)=>a+x.w,0);
   const f=tw>0?factors.reduce((a,x)=>a+x.w*x.s,0)/tw:0;
-  return{f:Math.round(f*100)/100,factors,skipped,real:m.real,fundDate:m.fundDate||null,hasAi:m.real&&m.aiLong!=null};
+  return{f:Math.round(f*100)/100,factors,skipped,real:m.real,fundDate:m.fundDate||null};
 }
 const strengths=fit=>fit.factors.filter(x=>x.s>=.5).sort((a,b)=>b.s*b.w-a.s*a.w).slice(0,2);
 const weaknesses=fit=>fit.factors.filter(x=>x.s<=-.5).sort((a,b)=>a.s*a.w-b.s*b.w).slice(0,1);
@@ -467,7 +479,7 @@ function factorBars(fit){
   return `<div class="fxs">${fit.factors.map(x=>{const w=Math.abs(x.s)*50;
     return `<div class="fx"><span class="fx-l">${esc(x.label)} <small class="muted num">${Math.round(x.w*100)}%</small></span><span class="fx-bar" aria-hidden="true"><i class="${x.s<0?'neg':''}" style="${x.s<0?`right:50%`:`left:50%`};width:${w}%"></i></span><span class="fx-v num">${x.s>0?'+':''}${x.s.toFixed(2)}</span><span class="fx-why">${esc(x.why)}</span></div>`;}).join('')}
     ${fit.skipped&&fit.skipped.length?`<p class="small muted">データがないため外した観点:${esc(fit.skipped.join('・'))}(残りの観点の重みで計算)</p>`:''}
-    <p class="small muted">${fit.real?`数字は自動取得した実データです${fit.fundDate?`(株価は毎日、財務データは週1回更新・${mdDate(fit.fundDate)}時点)`:''}。${fit.hasAi?'ニュースの話題度・業界の追い風は、AI(Gemini)の見立てです。':'ニュースの話題度・業界の追い風は、AIの判定が届くと採点に入ります。'}`:'数字はサンプルです。'}</p></div>`;
+    <p class="small muted">${fit.real?`数字は自動取得した実データです${fit.fundDate?`(株価は毎日、財務データは週1回更新・${mdDate(fit.fundDate)}時点)`:''}。AIは使っていません。`:'数字はサンプルです。'}</p></div>`;
 }
 /* おすすめ度 = 総合判定の点数 + スタイルとの相性(各観点の重みつき平均) */
 function rankedList(list,styleKey){
@@ -531,16 +543,88 @@ function aiHotCard(){
     <div class="card-head"><h2>AIが見つけた話題の銘柄</h2><span class="small muted">${mdDate(h.date)}・週1回</span></div>
     <ul class="small ailist">${h.items.map(x=>`<li><b>${esc(x.name)}</b> <span class="chip">${x.market==='jp'?'日本株':'米国株'} ${esc(x.ticker)}</span><br><span class="muted">${esc(x.reason)}</span></li>`).join('')}</ul>
     ${sourceList(h.sources)}
-    <p class="small muted">候補の100銘柄に入っていない銘柄です。株価と判定を見たいときは、ラムに候補への追加を頼んでください。</p>
+    <p class="small muted">候補の銘柄に入っていない銘柄です。株価と判定を見たいときは、ラムに候補への追加を頼んでください。</p>
   </section>`;
+}
+/* ---------- 「AIに詳しく聞く」(押したときだけ Gemini に問い合わせる) ----------
+   APIキーはこのスマホの中だけに保存する(公開ページ・GitHub・バックアップファイルには入れない)。
+   AIに送るのは銘柄名と株価の数字・サインだけ。資金や保有数は送らない。 */
+const AIK='nisa-gemini-key',AIC='nisa-ai-cache',AIU='nisa-ai-usage',AI_DAILY=20;
+const lsGet=(k,d)=>{try{const v=localStorage.getItem(k);return v==null?d:JSON.parse(v);}catch(e){return d;}};
+const lsSet=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v));}catch(e){}};
+const aiKey=()=>lsGet(AIK,'');
+const aiUsed=()=>{const u=lsGet(AIU,{});return u.date===todayStr()?u.n:0;};
+const aiLoading=new Set();
+function aiPrompt(i){
+  const a=autoOf(i)||{};const r=computeSignal(i,state.settings.style);const cur=i.market==='us'?'ドル':'円';
+  const info=(MKT&&MKT.signInfo)||{};const v=(x,u='')=>x==null?'不明':x+u;
+  const signs=(a.signs||[]).map(k=>info[k]?info[k].name:k).join('、')||'特になし';
+  return `次の銘柄について、株式投資の初心者にも分かる言葉で解説してください。Google検索で直近30日のニュース・決算・業界の動きを確かめてから答えてください。
+銘柄: ${i.name}(${i.market==='us'?'米国株':'日本株'}、コード ${i.code}${i.sector?'、'+i.sector:''})
+株価: ${v(a.price)}${cur}(前日比 ${v(a.chg,'%')}、1か月 ${v(a.r1m,'%')}、3か月 ${v(a.r3m,'%')}、1年 ${v(a.r1y,'%')})
+RSI(14日): ${v(a.rsi14)} / 200日平均との差: ${v(a.ma200,'%')} / 1年の高値から: ${v(a.dd,'%')}
+PER: ${v(a.per,'倍')} / PBR: ${v(a.pbr,'倍')} / ROE: ${v(a.roe,'%')} / 配当利回り: ${v(a.div,'%')} / 直近の増益率: ${v(a.epsg,'%')} / 次の決算: ${a.earnDate||'不明'}
+いま出ている値動きのサイン: ${signs}
+アプリの指標による判定(${STYLES[r.st].label}の基準、参考): ${r.label||'なし'}
+この人の投資スタイル: ${STYLES[state.settings.style].label}(NISAで投資)
+
+出力はJSONだけにしてください。形式:
+{"company":"何の会社か(80字以内)","news":["最近の主な出来事(各60字以内、最大3つ)"],"chart":"今の株価の動きを、たとえを使ってやさしく(100字以内)","timing":"「買いの検討に良い」「待った方がよい」「注意」のどれか","timing_reason":"そう考える理由。ニュースと値動きの両方から(120字以内)","risks":["気をつける点(各50字以内、最大3つ)"],"advice":"初心者へのひとこと(60字以内)","confidence":"高・中・低のどれか"}`;
+}
+const AI_SYSTEM='あなたは株式投資の初心者に寄り添う、誠実な解説者です。必ずGoogle検索で事実を確かめ、推測で事実を作らないでください。分からないことは「分からない」と書き、確信度を「低」にしてください。売買の指示ではなく、判断の材料を分かりやすく示すのが役割です。専門用語を使うときは、かっこで短く説明してください。日本語で、指定されたJSONだけを出力してください。';
+async function askAI(id){
+  const i=instById(id)||universe().find(x=>x.id===id);if(!i)return;
+  const key=aiKey();
+  if(!key){openSheet(`<h2>AIのキーが未設定です</h2><p class="small">「設定」タブの「AIに詳しく聞く(Gemini)」に、GeminiのAPIキーを入れてください。キーはこのスマホの中だけに保存されます。</p>`,'',null);return;}
+  if(aiUsed()>=AI_DAILY){toast('今日の無料枠(20回)を使い切りました。明日また使えます');return;}
+  aiLoading.add(id);render();
+  const body={systemInstruction:{parts:[{text:AI_SYSTEM}]},contents:[{role:'user',parts:[{text:aiPrompt(i)}]}],tools:[{google_search:{}}],generationConfig:{temperature:0.3}};
+  let msg=null;
+  for(const model of ['gemini-2.5-flash','gemini-flash-latest']){
+    try{
+      const res=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,{method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':key},body:JSON.stringify(body)});
+      if(res.status===429){msg='今日の無料枠を使い切ったか、混み合っています。時間をおいて試してください。';continue;}
+      if(res.status===400||res.status===403){const t=await res.text();msg=/API key|API_KEY|PERMISSION/i.test(t)?'APIキーが正しくないようです。「設定」で入れ直してください。':'AIに断られました('+res.status+')。';if(/API key|API_KEY|PERMISSION/i.test(t))break;continue;}
+      if(res.status===404){msg='モデルが見つかりませんでした。';continue;}
+      if(!res.ok){msg='AIの応答エラー('+res.status+')';continue;}
+      const j=await res.json();const cand=(j.candidates||[{}])[0];
+      const text=((cand.content||{}).parts||[]).map(p=>p.text||'').join('');
+      const m=text.match(/```(?:json)?\s*(\{[\s\S]*?\})\s*```/);const raw=m?m[1]:text.slice(text.indexOf('{'),text.lastIndexOf('}')+1);
+      const data=JSON.parse(raw);
+      const src=((cand.groundingMetadata||{}).groundingChunks||[]).map(c=>c.web).filter(w=>w&&w.uri).slice(0,6).map(w=>({title:(w.title||'').slice(0,80),url:w.uri}));
+      const cache=lsGet(AIC,{});cache[id]={date:todayStr(),at:new Date().toTimeString().slice(0,5),model,data,src};
+      Object.keys(cache).forEach(k=>{if(cache[k].date<todayStr().slice(0,8)+'01'&&Object.keys(cache).length>60)delete cache[k];});
+      lsSet(AIC,cache);msg=null;break;
+    }catch(e){msg=e instanceof SyntaxError?'AIの答えを読み取れませんでした。もう一度試してください。':'通信できませんでした。電波を確認してください。';}
+  }
+  const u=lsGet(AIU,{});lsSet(AIU,{date:todayStr(),n:(u.date===todayStr()?u.n:0)+1});
+  aiLoading.delete(id);render();
+  if(msg)toast(msg);
+}
+const AI_TIMING_CLS={'買いの検討に良い':'good','待った方がよい':'wait','注意':'bad'};
+function aiAskBlock(i){
+  const c=lsGet(AIC,{})[i.id];
+  if(aiLoading.has(i.id))return `<div class="ai-ask"><p class="small"><span class="spin" aria-hidden="true"></span> AIが調べています(20〜60秒ほど)…</p></div>`;
+  const left=Math.max(0,AI_DAILY-aiUsed());
+  const btn=`<button class="btn ghost small" data-action="ai-ask" data-id="${esc(i.id)}">${c?'AIにもう一度聞く':'AIに詳しく聞く'}</button> <span class="small muted">今日あと${left}回</span>`;
+  if(!c)return `<div class="ai-ask">${btn}</div>`;
+  const d=c.data||{};const L=a=>(Array.isArray(a)?a:[]).filter(Boolean);
+  return `<div class="ai-ask"><details open><summary>AIの解説(${mdDate(c.date)} ${esc(c.at||'')}・${esc(c.model||'Gemini')})</summary><div class="ai-answer">
+    ${d.timing?`<div class="timing ${AI_TIMING_CLS[d.timing]||'wait'}"><b>AIの見立て:${esc(d.timing)}</b>${d.confidence?` <span class="chip">確信度 ${esc(d.confidence)}</span>`:''}${d.timing_reason?`<p class="small">${esc(d.timing_reason)}</p>`:''}</div>`:''}
+    ${d.company?`<span class="label">どんな会社?</span><p class="small">${esc(d.company)}</p>`:''}
+    ${L(d.news).length?`<span class="label">最近の出来事</span><ul class="small">${L(d.news).map(x=>`<li>${esc(x)}</li>`).join('')}</ul>`:''}
+    ${d.chart?`<span class="label">今の株価の動き</span><p class="small">${esc(d.chart)}</p>`:''}
+    ${L(d.risks).length?`<span class="label">気をつける点</span><ul class="small">${L(d.risks).map(x=>`<li>${esc(x)}</li>`).join('')}</ul>`:''}
+    ${d.advice?`<p class="small"><b>ひとこと:</b>${esc(d.advice)}</p>`:''}
+    ${sourceList(c.src,'AIが調べた記事')}
+    <p class="small muted">AIは間違えることがあります。大事な判断の前は、出典の記事を確かめてください。売買を決めるのはご自身です。</p>
+  </div></details><div style="margin-top:6px">${btn}</div></div>`;
 }
 function alertsList(L){
   const s=state.settings;const out=[];
   L.pos.forEach(p=>{const i=instById(p.inst);const v=valueOf(i,p.qty);if(v==null||p.cost<=0)return;const r=(v/p.cost-1)*100;
     if(r<=-s.stopLoss)out.push({kind:'sell',text:`${esc(i.name)} が損切りライン(−${s.stopLoss}%)に到達`,val:pct(r)});
     else if(r>=s.takeProfit)out.push({kind:'buy',text:`${esc(i.name)} が利益確定ライン(+${s.takeProfit}%)に到達`,val:pct(r)});});
-  state.instruments.forEach(i=>{const a=autoOf(i);const ai=aiOf(a);if(!ai||!(ai.severe||ai.alert==='高'))return;
-    out.push({kind:ai.severe?'sell':'warn',text:`${esc(i.name)}:${esc(ai.headline||ai.reason)}`,val:ai.severe?'重大':'AI'});});
   return out;
 }
 function viewHome(){
@@ -573,8 +657,8 @@ function viewHome(){
     <div class="card-head"><h2>監視中の${STYLES[s.style].label}ランキング</h2><span class="small muted">おすすめ度の高い順</span></div>
     <div class="row" style="justify-content:flex-start;flex-wrap:wrap"><span class="pill buy">買い検討 ${nBuy}</span><span class="pill hold">様子見 ${R.length-nBuy-nSell}</span><span class="pill sell">売り検討 ${nSell}</span></div>
     <div class="list">${buyRank.map((x,n)=>rankRow(x,n+1,'buy')).join('')||'<p class="empty">判定できる銘柄がありません。</p>'}</div>
-    <p class="small muted">「買い検討」を先に並べ、同じ判定の中はおすすめ度の高い順です。おすすめ度は「総合判定の点数」に「${STYLE_BASIS[s.style]}」から見た相性を足したものです。${s.style==='short'?'値動きが大きい銘柄は、損をするときの幅も大きくなります。':''}${s.style!=='long'?'投資信託は積立向きのため、長期のランキングにだけ表示します。':''}監視銘柄の外からのおすすめは、段階4からGeminiが週1回探して提案します。</p>
-    <p class="small muted">${MKT?'判定と相性は、自動取得した実際の株価・財務データで計算しています。AIの市況判定は段階4から加わります(いまは数値だけの判定)。':'株価データを読み込めなかったため、サンプルの点数で表示しています。'}</p>
+    <p class="small muted">「買い検討」を先に並べ、同じ判定の中はおすすめ度の高い順です。おすすめ度は「総合判定の点数」に「${STYLE_BASIS[s.style]}」から見た相性を足したものです。${s.style==='short'?'値動きが大きい銘柄は、損をするときの幅も大きくなります。':''}${s.style!=='long'?'投資信託は積立向きのため、長期のランキングにだけ表示します。':''}</p>
+    <p class="small muted">${MKT?'判定と相性は、自動取得した実際の株価・財務データから、AIを使わずに計算しています。気になる銘柄は、カードの「AIに詳しく聞く」でAIの解説を見られます。':'株価データを読み込めなかったため、サンプルの点数で表示しています。'}</p>
   </section>
   <section class="card">
     <div class="card-head"><h2>売りの検討ランキング</h2><span class="small muted">点数の低い順</span></div>
@@ -636,13 +720,11 @@ function instCard(i,L,rank,score,fit){
     const rr=v!=null&&cost>0?(v/cost-1)*100:null;
     holdHtml=`<div class="hold-line"><span class="muted">保有 <b class="num" style="color:var(--ink)">${qty.toLocaleString('ja-JP')}${qtyUnit(i)}</b></span><span class="muted">取得 <span class="num">${yen(cost)}</span></span>${v!=null?`<span class="muted">評価 <span class="num">${yen(v)}</span></span><span class="num ${rr>=0?'up':'down'}">${pct(rr)}</span>`:'<span class="muted">評価額は株価の入力後に表示</span>'}</div>`;
   }
-  const why=r.kind==='none'?`<p class="small muted">${r.notes[0]}</p>`:`<details><summary>判定の根拠を見る</summary><div class="why">
-    <div class="why-grid num"><span class="muted">数値(テクニカル)</span><span>${r.tech>0?'+':''}${r.tech} 点 × ${Math.round(r.tw*100)}%</span>
-    <span class="muted">AI市況(${STYLES[r.st].ai})</span><span>${r.ai==null?'段階4から':`${r.ai>0?'+':''}${r.ai} 点 × ${Math.round(r.aw*100)}%(確信度 ${r.conf})`}</span>
-    <span class="muted">合計</span><span><b>${r.total>0?'+':''}${r.total.toFixed(2)}</b>(+0.8以上で買い検討、−0.8以下で売り検討)</span>
-    ${fit?`<span class="muted">スタイルとの相性</span><span>${fit.f>0?'+':''}${fit.f.toFixed(2)}</span><span class="muted">おすすめ度</span><span><b>${sgn(score)}</b>(合計 + 相性)</span>`:''}</div>
-    ${r.techWhy?`<span class="label">数値(${STYLES[r.st].label}の基準)の内訳</span><ul>${r.techWhy.map(w=>`<li>${esc(w)}</li>`).join('')}</ul>`:''}
-    ${r.aiInfo?`<span class="label">AIの見立て(${mdDate(r.aiInfo.date)})</span>${r.aiInfo.headline?`<p><b>${esc(r.aiInfo.headline)}</b></p>`:''}<p>${esc(r.reason)}</p>${sourceList(r.aiInfo.sources,'AIが調べた記事')}`:r.reason?`<p>${esc(r.reason)}</p>`:''}
+  const why=r.kind==='none'?`<p class="small muted">${r.notes[0]}</p>`:`<details><summary>判定の根拠・サイン・チャートを見る</summary><div class="why">
+    <div class="why-grid num"><span class="muted">判定の点数(指標)</span><span><b>${r.total>0?'+':''}${r.total.toFixed(1)}</b>(−2〜+2。+0.8以上で買い検討、−0.8以下で売り検討)</span>
+    ${fit?`<span class="muted">スタイルとの相性</span><span>${fit.f>0?'+':''}${fit.f.toFixed(2)}</span><span class="muted">おすすめ度</span><span><b>${sgn(score)}</b>(点数 + 相性)</span>`:''}</div>
+    ${r.techWhy?`<span class="label">点数の内訳(${STYLES[r.st].label}の基準)</span><ul>${r.techWhy.map(w=>`<li>${esc(w)}</li>`).join('')}</ul>`:''}
+    ${signList(autoOf(i))}
     ${autoOf(i)&&autoOf(i).closes&&i.market!=='fund'?`<div class="chart-slot" data-chart-for="${esc(i.id)}"></div>`:''}
     ${fit&&fit.factors.length?`<span class="label">${STYLES[s.style].label}スタイルとの相性の内訳</span>${factorBars(fit)}`:''}
     ${r.notes.length?`<ul>${r.notes.map(n=>`<li>${n}</li>`).join('')}</ul>`:''}
@@ -653,7 +735,9 @@ function instCard(i,L,rank,score,fit){
     ${autoOf(i)?(()=>{const a=autoOf(i);return `<div class="price-line"><span>現在値</span><b class="num" style="color:var(--ink);font-size:16px">${Number(a.price).toLocaleString('ja-JP')}</b><span>${unitOf(i)}</span>${a.chg!=null?`<span class="num ${a.chg>=0?'up':'down'}">${pct(a.chg)}</span>`:''}<span class="chip">${mdDate(a.date)}終値・自動</span></div>`;})()
       :`<div class="price-line"><label for="p-${esc(i.id)}">現在値</label><input class="num" id="p-${esc(i.id)}" type="number" inputmode="decimal" step="any" min="0" data-price="${esc(i.id)}" value="${i.price!=null?i.price:''}" placeholder="未入力"><span>${unitOf(i)}</span><span class="chip">手入力</span></div>`}
     ${holdHtml}
+    ${timingBox(i,r)}
     ${why}
+    ${i.market!=='fund'?aiAskBlock(i):''}
     <div class="row" style="justify-content:flex-start;flex-wrap:wrap">${!instById(i.id)?candBtn(i.id):`${stockScope==='all'?'<span class="chip">監視中</span>':''}${r.kind!=='none'?watchBtn(i.id,r.kind==='sell'?'sell':'buy'):''}<button class="link" data-action="del-inst" data-id="${esc(i.id)}">監視リストから外す</button>`}</div>
   </article>`;
 }
@@ -726,8 +810,8 @@ function viewTrades(){
   <section class="card"><h2>記録の一覧</h2>${hist?`<div class="list">${hist}</div>`:'<p class="empty">まだ記録がありません。証券会社で売買したら、ここに記録してください。</p>'}</section>`;
 }
 /* ---------- review (検討) ---------- */
-const MANUAL_CHECKS={buy:[['why','判定の根拠(数値とAI)を読んだ'],['news','元のニュースを自分で確かめた(段階4から出典リンクを表示)'],['stop','損切りする価格を決めた']],
-  sell:[['why','判定の根拠(数値とAI)を読んだ'],['news','元のニュースを自分で確かめた(段階4から出典リンクを表示)'],['stop','売る理由をメモに書いた']]};
+const MANUAL_CHECKS={buy:[['why','判定の根拠と値動きのサインを読んだ'],['news','「AIに詳しく聞く」や出典の記事で、最近のニュースを確かめた'],['stop','損切りする価格を決めた(カードの損切りの目安を参考に)']],
+  sell:[['why','判定の根拠と値動きのサインを読んだ'],['news','「AIに詳しく聞く」や出典の記事で、最近のニュースを確かめた'],['stop','売る理由をメモに書いた']]};
 function autoChecks(w){
   const s=state.settings,L=ledger(),i=instById(w.inst);const out=[];if(!i)return out;
   const amt=w.plan||0;const mt=monthTrades();
@@ -774,7 +858,7 @@ function viewWatch(){
     <p class="small">① ホームや銘柄のランキングで気になった銘柄を「検討リストに入れる」 → ② ここで自動チェックと自分の確認を済ませる → ③ 買う・売るか、見送るかを決める</p>
     <p class="small muted">チェックが全部そろわなくても売買はできます。「!」の項目は、もう一度考える合図です。</p></section>
   ${open.length?`<div class="list">${open.map(card).join('')}</div>`:'<p class="empty">検討中の銘柄はありません。ホームのランキングから「検討リストに入れる」を押してください。</p>'}
-  ${closed.length?`<section class="card"><h2>これまでの判断</h2><div class="list">${hist}</div><p class="small muted">見送った銘柄がその後どう動いたかは、段階4の成績表で振り返れるようにします。</p></section>`:''}`;
+  ${closed.length?`<section class="card"><h2>これまでの判断</h2><div class="list">${hist}</div><p class="small muted">見送った銘柄がその後どう動いたかは、今後の成績表で振り返れるようにします。</p></section>`:''}`;
 }
 function field(id,label,val,hint,unit){
   return `<div class="field"><label for="s-${id}">${label}${unit?`(${unit})`:''}</label><input class="num" id="s-${id}" type="number" inputmode="decimal" step="any" min="0" data-set="${id}" value="${val}">${hint?`<span class="hint">${hint}</span>`:''}</div>`;
@@ -791,6 +875,13 @@ function viewSettings(){
     <div class="grid2">${field('buyMin','1回の購入額(下限)',s.buyMin,'','円')}${field('buyMax','1回の購入額(上限)',s.buyMax,'','円')}</div>
     <div class="grid2">${field('stopLoss','損切りライン',s.stopLoss,'この%下がったら知らせる','%')}${field('takeProfit','利益確定ライン',s.takeProfit,'この%上がったら知らせる','%')}</div>
   </div></section>
+  <section class="card"><h2>AIに詳しく聞く(Gemini)</h2>
+    <p class="small muted">銘柄カードの「AIに詳しく聞く」を使うための設定です。Google AI Studio で作った無料のAPIキーを入れてください(支払い設定はしないでください)。1日20回まで使えます。</p>
+    <p class="small muted">キーは<b>このスマホの中だけ</b>に保存され、公開ページ・GitHub・バックアップファイルには入りません。AIに送るのは銘柄名と株価の数字だけで、資金や保有数は送りません。</p>
+    <div class="form">${aiKey()?`<p class="small">登録済み(末尾 <span class="num">${esc(aiKey().slice(-4))}</span>)・今日の利用 ${aiUsed()}/${AI_DAILY}回</p>`:''}
+      <div class="field"><label for="aiKeyIn">APIキー</label><input id="aiKeyIn" type="password" autocomplete="off" placeholder="${aiKey()?'入れ直すときだけ入力':'AIza…で始まる文字列'}"></div>
+      <div class="row" style="justify-content:flex-start;flex-wrap:wrap"><button class="btn small" data-action="ai-key-save">保存</button>${aiKey()?'<button class="btn ghost small" data-action="ai-key-del">キーを削除</button>':''}</div>
+    </div></section>
   <section class="card"><h2>為替</h2><div class="form">
     ${field('usdjpy','ドル円(予備)',s.usdjpy,MKT&&MKT.usdjpy?`いまは自動取得した ${MKT.usdjpy}円 を使っています。この欄は、自動取得できなかったときだけ使います`:'米国株の評価額の計算に使います','円')}
   </div></section>
@@ -809,7 +900,7 @@ function viewSettings(){
       <button class="btn ghost small" data-action="reset">すべて初期化</button>
     </div>
   </section>
-  <p class="small muted" style="text-align:center">表示は判断の材料です。売買の最終判断はご自身で行ってください。<br>データ:${MKT?esc(MKT.source):'未取得'}<br>試作品 v0.8(段階5)</p>`;
+  <p class="small muted" style="text-align:center">表示は判断の材料です。売買の最終判断はご自身で行ってください。<br>データ:${MKT?esc(MKT.source):'未取得'}<br>試作品 v0.9(指標による判定+AIに詳しく聞く)</p>`;
 }
 
 /* ---------- render ---------- */
@@ -943,6 +1034,12 @@ document.addEventListener('click',e=>{
   if(act==='load-sample'){
     if(state.trades.length){toast('売買記録があるときはサンプルを入れられません');return;}
     applySample(state);save();render();toast('サンプルを入れました');return;}
+  if(act==='ai-ask'){askAI(a.dataset.id);return;}
+  if(act==='ai-key-save'){const el=document.getElementById('aiKeyIn');const v=(el&&el.value||'').trim();
+    if(!v){toast('キーを入力してください');return;}
+    if(!/^[A-Za-z0-9_\-]{30,60}$/.test(v)){toast('キーの形が正しくないようです');return;}
+    lsSet(AIK,v);render();toast('AIのキーを保存しました(このスマホの中だけ)');return;}
+  if(act==='ai-key-del'){openSheet('<h2>AIのキーを削除しますか?</h2><p class="small">「AIに詳しく聞く」が使えなくなります。保存してあるAIの解説は残ります。</p>','削除する',()=>{try{localStorage.removeItem(AIK);}catch(e){}closeSheet();render();toast('キーを削除しました');},true);return;}
   if(act==='backup-save'){
     const d=todayStr();state.lastBackup=d;save();
     const blob=new Blob([JSON.stringify({app:'nisa-signal',saved:new Date().toISOString(),state},null,1)],{type:'application/json'});
