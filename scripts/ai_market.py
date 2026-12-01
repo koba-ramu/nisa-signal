@@ -1,4 +1,5 @@
-"""Gemini で市況まとめ・銘柄ごとのAI市況判定・話題の銘柄探しを行い、data/market.json に書き足す(段階4)。
+"""Gemini で今朝の市況まとめ(毎日1回)と話題の銘柄探し(週1回)を行い、data/market.json に書き足す(段階4)。
+銘柄ごとの判定は 2026-12-01 から毎朝は行わず、アプリの「AIに詳しく聞く」ボタンで必要な銘柄だけ行う。
 
 fetch_data.py のあとに実行する。必要な設定(GitHub の Secrets、手元なら 06_成果物/.env):
     GEMINI_API_KEY  … Gemini の API キー(必須)
@@ -338,39 +339,12 @@ def main():
         except Exception as e:
             errors.append(f"話題の銘柄: {e}")
 
-    # 判定が古い銘柄(まだ判定がない銘柄が最優先)から順に、1日 DAILY_STOCK_CALLS 回まで
-    stocks = [dict(m, id=i) for i, m in market["items"].items() if m.get("market") in ("jp", "us")]
-    stocks.sort(key=lambda x: (x.get("ai") or {}).get("date", ""))
-    stocks = stocks[:BATCH * DAILY_STOCK_CALLS]
-    done, fails = 0, 0
-    for n in range(0, len(stocks), BATCH):
-        if stop:
-            break
-        if time.time() - T0 > BUDGET:
-            stop = f"持ち時間({BUDGET // 60}分)を超えたため、{n}銘柄目以降は判定しませんでした"
-            break
-        time.sleep(WAIT)
-        part = stocks[n:n + BATCH]
-        log(f"銘柄判定 {n + 1}〜{n + len(part)}/{len(stocks)}(古い順)")
-        try:
-            res = judge_batch(part)
-            for i, a in res.items():
-                a["date"] = today.isoformat()
-                market["items"][i]["ai"] = a
-                done += 1
-            fails = 0
-        except QuotaError as e:
-            stop = str(e)
-        except Exception as e:
-            fails += 1
-            errors.append(f"銘柄判定 {','.join(x['id'] for x in part)}: {e}")
-            log("  失敗:", e)
-            if fails >= MAX_FAILS:
-                stop = f"{MAX_FAILS}回続けて失敗したため中止しました"
+    # 2026-12-01 取締役決定: 銘柄ごとの判定は毎朝AIでは行わない(指標だけで判断する)。
+    # AIは、アプリで小林さんが「AIに詳しく聞く」を押した銘柄だけに使う(無料枠をそちらに残す)。
     if stop:
         errors.append(stop)
         log("中止:", stop)
-        if done == 0 and not ai.get("summary"):
+        if not ai.get("summary"):
             diagnose()
 
     ai["model"] = _model["name"]
@@ -378,12 +352,11 @@ def main():
     ai["errors"] = errors
     market["ai"] = ai
     DATA.write_text(json.dumps(market, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
-    append_log(market, today.isoformat())
-    print(f"AI: モデル {_model['name']}、銘柄判定 {done}/{len(stocks)}、市況まとめ {'あり' if ai.get('summary') else 'なし'}")
+    print(f"AI: モデル {_model['name']}、市況まとめ {'あり' if ai.get('summary') else 'なし'}")
     for e in errors:
         print("  エラー:", e)
     notify(market)
-    if done == 0 and not ai.get("summary"):
+    if not ai.get("summary"):
         sys.exit(1)
 
 

@@ -16,6 +16,9 @@ import pandas as pd
 import requests
 import yfinance as yf
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import signals as SG          # 値動きのサイン(scripts/signals.py)
+
 ROOT = Path(__file__).resolve().parent.parent
 CFG = json.loads((ROOT / "scripts" / "watchlist.json").read_text(encoding="utf-8"))
 OUT = ROOT / "data" / "market.json"
@@ -117,8 +120,10 @@ def ago_text(n):
     return "今日" if n == 0 else f"{n}日前"
 
 
-def tech_scores(close, m, fund=False):
-    """スタイル別のテクニカル判定(−2〜+2)と、その理由を返す。開発方針 4-0 のルール。"""
+def tech_scores(close, m, fund=False, signs=()):
+    """スタイル別のテクニカル判定(−2〜+2)と、その理由を返す。開発方針 4-0 のルール。
+    signs: 今日出ている値動きのサイン(signals.py)。出来高・高値更新・トレンドの並び・押し目などの角度を足す。"""
+    signs = set(signs)
     if fund:
         dd = m.get("dd")
         s, why = 0.0, []
@@ -176,6 +181,11 @@ def tech_scores(close, m, fund=False):
     elif last >= (mid + 2 * sd).iloc[-1]:
         s -= 0.5
         why.append("ボリンジャーバンドの上限(+2σ)に到達")
+    # 点数に入れるサインは、過去2年の検証で「見込みどおりの向き」に効いたものだけ(2026-12-01 検証)。
+    # 出来高・もみ合い放れ・売られすぎ反発などは、効果が逆だったため点数に入れず、アプリで参考表示する。
+    if "dip" in signs:
+        s += 0.5
+        why.append("上昇トレンド中の押し目(RSI9が40以下)")
     out["short"] = {"score": clamp_score(s), "why": why}
 
     # 中期: 25日線と75日線、MACD
@@ -208,6 +218,19 @@ def tech_scores(close, m, fund=False):
     else:
         s -= 0.5
         why.append("MACDがシグナルより下")
+    if "perfect_up" in signs:
+        s += 0.5
+        why.append("平均株価がきれいに上向きに並んでいる(上昇トレンド)")
+    if "high52" in signs:
+        s += 0.5
+        why.append("1年の最高値を更新")
+    rs = m.get("rs3m")
+    if rs is not None and rs >= 5:
+        s += 0.5
+        why.append(f"3か月で市場平均より{rs:.0f}ポイント強い")
+    elif rs is not None and rs <= -5:
+        s -= 0.5
+        why.append(f"3か月で市場平均より{abs(rs):.0f}ポイント弱い")
     out["mid"] = {"score": clamp_score(s), "why": why}
 
     # 長期: 200日線との乖離と向き、業績の悪化
@@ -239,6 +262,12 @@ def tech_scores(close, m, fund=False):
     if epsg is not None and epsg <= -20:
         s -= 1
         why.append(f"業績が悪化している(増益率 {epsg:+.0f}%)")
+    if "perfect_up" in signs:
+        s += 0.5
+        why.append("長期の平均株価まできれいに上向きに並んでいる")
+    if "dip" in signs:
+        s += 0.5
+        why.append("上昇の流れの中の一時的な下げ(押し目)")
     out["long"] = {"score": clamp_score(s), "why": why}
     return out
 
@@ -400,7 +429,14 @@ def main():
         print("株価を取得できませんでした。前回のデータをそのまま残します。")
         sys.exit(1)
     close, high, volume = hist["Close"], hist["High"], hist["Volume"]
+    low, opn = hist["Low"], hist["Open"]
     fund_new = fund_kept = 0
+    sign_pairs = []        # サインの過去の成績を計算するための材料(全銘柄分)
+
+    def idx_r3m(tk):
+        c = close[tk].dropna() if tk in close else pd.Series(dtype=float)
+        return pct(c.iloc[-1], c.iloc[-64]) if len(c) > 64 else None
+    bench = {"jp": idx_r3m("^N225"), "us": idx_r3m("^GSPC")}   # 市場平均(3か月)
 
     fx = close["JPY=X"].dropna()
     usdjpy = float(fx.iloc[-1]) if len(fx) else None
@@ -433,7 +469,22 @@ def main():
                 time.sleep(0.5)
             else:
                 fund_kept += 1
-            m["tech"] = tech_scores(close[t], m)
+            # 値動きのサイン(AIを使わない判断の材料)
+            ohlcv = pd.DataFrame({"Open": opn[t], "High": high[t], "Low": low[t],
+                                  "Close": close[t], "Volume": volume[t]}).dropna()
+            signs = []
+            if len(ohlcv) >= 60 and ohlcv["Close"].pct_change().abs().max() < 0.6:   # 併合などのデータ異常は除く
+                flags = SG.sign_flags(ohlcv)
+                signs = SG.today_signs(flags)
+                sign_pairs.append((flags, ohlcv["Close"]))
+                a = SG.atr_pct(ohlcv)
+                m["atr"] = num(a, 2)                                   # 1日の値幅の平均(%)
+                m["tp"] = num(m["price"] * (1 + 2 * a / 100), 4)        # 利確の目安(+ATR×2)
+                m["sl"] = num(m["price"] * (1 - a / 100), 4)            # 損切りの目安(−ATR×1)
+            m["signs"] = signs
+            b = bench.get(x["market"])
+            m["rs3m"] = num(m["r3m"] - b, 1) if m.get("r3m") is not None and b is not None else None
+            m["tech"] = tech_scores(close[t], m, signs=signs)
             m.update({"name": x["name"], "sector": x["sector"], "market": x["market"], "code": x["id"]})
             out["items"][x["id"]] = m
         except Exception as e:
@@ -457,10 +508,10 @@ def main():
             else:
                 out["errors"].append(f"{x['id']}: {e}")
 
-    # 銘柄ごとのAI判定は毎日全銘柄はできない(無料枠)ため、前回の判定を日付つきで引き継ぐ
-    for k, m in out["items"].items():
-        if "ai" not in m and (prev.get(k) or {}).get("ai"):
-            m["ai"] = prev[k]["ai"]
+    # サインの説明と、過去2年の成績(このサインのあと1か月で上がった割合)
+    out["signInfo"] = SG.sign_info()
+    out["signStats"] = SG.sign_stats(sign_pairs)
+    out["bench3m"] = {k: num(v, 1) for k, v in bench.items()}
 
     total = len(CFG["stocks"]) + len(CFG["funds"])
     if not out["items"]:

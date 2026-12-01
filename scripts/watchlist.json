@@ -107,7 +107,17 @@
     {"id": "KO", "ticker": "KO", "market": "us", "name": "Coca-Cola", "sector": "飲料"},
     {"id": "HD", "ticker": "HD", "market": "us", "name": "Home Depot", "sector": "住宅用品"},
     {"id": "CAT", "ticker": "CAT", "market": "us", "name": "Caterpillar", "sector": "建機"},
-    {"id": "GE", "ticker": "GE", "market": "us", "name": "GE Aerospace", "sector": "航空エンジン"}
+    {"id": "GE", "ticker": "GE", "market": "us", "name": "GE Aerospace", "sector": "航空エンジン"},
+    {"id": "3778", "ticker": "3778.T", "market": "jp", "name": "さくらインターネット", "sector": "AIクラウド"},
+    {"id": "9107", "ticker": "9107.T", "market": "jp", "name": "川崎汽船", "sector": "海運"},
+    {"id": "9104", "ticker": "9104.T", "market": "jp", "name": "商船三井", "sector": "海運"},
+    {"id": "8698", "ticker": "8698.T", "market": "jp", "name": "マネックスグループ", "sector": "証券・暗号資産"},
+    {"id": "5253", "ticker": "5253.T", "market": "jp", "name": "カバー", "sector": "VTuber・エンタメ"},
+    {"id": "7014", "ticker": "7014.T", "market": "jp", "name": "名村造船所", "sector": "造船"},
+    {"id": "7003", "ticker": "7003.T", "market": "jp", "name": "三井E&S", "sector": "造船・港湾クレーン"},
+    {"id": "215A", "ticker": "215A.T", "market": "jp", "name": "タイミー", "sector": "スキマバイト"},
+    {"id": "4385", "ticker": "4385.T", "market": "jp", "name": "メルカリ", "sector": "フリマアプリ"},
+    {"id": "9501", "ticker": "9501.T", "market": "jp", "name": "東京電力HD", "sector": "電力"}
   ],
   "funds": [
     {"id": "ACWI", "isin": "JP90C000H1T1", "assoc": "0331418A", "mufg": "253425", "fee": 0.05775, "spread": 1},
