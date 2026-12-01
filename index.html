@@ -879,7 +879,7 @@ function viewSettings(){
     <p class="small muted">銘柄カードの「AIに詳しく聞く」を使うための設定です。Google AI Studio で作った無料のAPIキーを入れてください(支払い設定はしないでください)。1日20回まで使えます。</p>
     <p class="small muted">キーは<b>このスマホの中だけ</b>に保存され、公開ページ・GitHub・バックアップファイルには入りません。AIに送るのは銘柄名と株価の数字だけで、資金や保有数は送りません。</p>
     <div class="form">${aiKey()?`<p class="small">登録済み(末尾 <span class="num">${esc(aiKey().slice(-4))}</span>)・今日の利用 ${aiUsed()}/${AI_DAILY}回</p>`:''}
-      <div class="field"><label for="aiKeyIn">APIキー</label><input id="aiKeyIn" type="password" autocomplete="off" placeholder="${aiKey()?'入れ直すときだけ入力':'AIza…で始まる文字列'}"></div>
+      <div class="field"><label for="aiKeyIn">APIキー</label><input id="aiKeyIn" type="password" autocomplete="off" placeholder="${aiKey()?'入れ直すときだけ入力':'AI Studio でコピーしたキーを貼り付け'}"></div>
       <div class="row" style="justify-content:flex-start;flex-wrap:wrap"><button class="btn small" data-action="ai-key-save">保存</button>${aiKey()?'<button class="btn ghost small" data-action="ai-key-del">キーを削除</button>':''}</div>
     </div></section>
   <section class="card"><h2>為替</h2><div class="form">
