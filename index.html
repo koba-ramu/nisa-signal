@@ -1035,9 +1035,11 @@ document.addEventListener('click',e=>{
     if(state.trades.length){toast('売買記録があるときはサンプルを入れられません');return;}
     applySample(state);save();render();toast('サンプルを入れました');return;}
   if(act==='ai-ask'){askAI(a.dataset.id);return;}
-  if(act==='ai-key-save'){const el=document.getElementById('aiKeyIn');const v=(el&&el.value||'').trim();
+  if(act==='ai-key-save'){const el=document.getElementById('aiKeyIn');
+    /* コピーで混ざる空白・改行・目に見えない文字を取り除く。キーの形はGoogleが変えることがあるので厳しく決めつけない */
+    const v=(el&&el.value||'').replace(/[\s​-‍⁠﻿]/g,'');
     if(!v){toast('キーを入力してください');return;}
-    if(!/^[A-Za-z0-9_\-]{30,60}$/.test(v)){toast('キーの形が正しくないようです');return;}
+    if(!/^[\x21-\x7E]{20,300}$/.test(v)){toast('キーに全角の文字などが混ざっているようです。コピーし直してください');return;}
     lsSet(AIK,v);render();toast('AIのキーを保存しました(このスマホの中だけ)');return;}
   if(act==='ai-key-del'){openSheet('<h2>AIのキーを削除しますか?</h2><p class="small">「AIに詳しく聞く」が使えなくなります。保存してあるAIの解説は残ります。</p>','削除する',()=>{try{localStorage.removeItem(AIK);}catch(e){}closeSheet();render();toast('キーを削除しました');},true);return;}
   if(act==='backup-save'){
