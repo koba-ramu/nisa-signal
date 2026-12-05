@@ -59,7 +59,9 @@ load_env()
 KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 # 2026-11-09 の試運転で、無料枠では gemini-2.5-flash だけが Google検索付きで使えた(3.x系は 429)。
 # そのため 2.5-flash を最初に試し、使えなくなったときだけ新しいモデルを試す。
-MODELS = [m for m in [os.environ.get("GEMINI_MODEL"), "gemini-2.5-flash", "gemini-3.6-flash",
+# 2026-12-05: 2.5-flash の1日の枠切れで市況まとめが止まったため、検索付きが無料で使える 2.5-flash-lite を2番目に追加
+# (Google の料金表: 無料枠の検索は「Flash と Flash-Lite で合わせて1日500回」)
+MODELS = [m for m in [os.environ.get("GEMINI_MODEL"), "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-3.6-flash",
                       "gemini-flash-latest", "gemini-3.5-flash-lite", "gemini-flash-lite-latest"] if m]
 _model = {"name": None}
 _exhausted = set()   # 今日はもう使えないモデル(枠なし・1日の枠切れ)
@@ -203,6 +205,27 @@ def summary(market):
     return out
 
 
+def rule_summary(market):
+    """AIが使えない日の予備: 指数の数字だけから3行のまとめを作る(毎日必ず更新されるように)。"""
+    idx = market.get("indices", {})
+
+    def w(c):
+        if c is None:
+            return "データなし"
+        a = abs(c)
+        return "ほぼ横ばい" if a < 0.3 else ("大幅" if a >= 2 else "小幅" if a < 1 else "") + ("上昇" if c > 0 else "下落")
+    lines = []
+    n, s, x, fx = (idx.get(k) for k in ("N225", "SPX", "SOX", "USDJPY"))
+    if n:
+        lines.append(f"日経平均は{n['price']:,.0f}円、前日比{n['chg']:+.2f}%の{w(n['chg'])}でした。")
+    if s and x:
+        lines.append(f"米国はS&P500が{s['chg']:+.2f}%、半導体株のSOX指数が{x['chg']:+.2f}%({w(x['chg'])})でした。")
+    if fx:
+        lines.append(f"ドル円は{fx['price']:.2f}円(前日比{fx['chg']:+.2f}%)です。")
+    big = [v["name"] for k, v in idx.items() if k != "USDJPY" and v.get("chg") is not None and abs(v["chg"]) >= 3]
+    return {"lines": lines[:3], "alerts": [], "sources": [], "big": big, "auto": True}
+
+
 def judge_batch(items):
     rows = []
     for x in items:
@@ -306,13 +329,17 @@ def notify(market):
 
 
 def main():
-    if not KEY:
-        print("GEMINI_API_KEY が未設定のため、AIの市況判定はしません(株価データはそのまま使えます)")
-        return
     market = json.loads(DATA.read_text(encoding="utf-8"))
     today = dt.datetime.now(JST).date()
     ai = market.get("ai") or {}
     errors = []
+    if not KEY:
+        print("GEMINI_API_KEY が未設定のため、市況まとめは数字から自動で作ります")
+        ai["summary"] = dict(rule_summary(market), date=today.isoformat())
+        ai["updated"] = dt.datetime.now(JST).isoformat(timespec="minutes")
+        market["ai"] = ai
+        DATA.write_text(json.dumps(market, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        return
 
     stop = None          # 途中でやめた理由
     log("市況まとめ: 開始")
@@ -326,6 +353,10 @@ def main():
     except Exception as e:
         errors.append(f"市況まとめ: {e}")
         log("市況まとめ: 失敗", e)
+    if (ai.get("summary") or {}).get("date") != today.isoformat():
+        ai["summary"] = rule_summary(market)          # AIが使えなくても、毎日数字から更新する
+        ai["summary"]["date"] = today.isoformat()
+        log("市況まとめ: AIが使えないため、数字から自動で作成")
 
     hot = ai.get("hot")
     if not stop and (not hot or (today - dt.date.fromisoformat(hot["date"])).days >= 7):  # 話題の銘柄は週1回
@@ -344,8 +375,8 @@ def main():
     if stop:
         errors.append(stop)
         log("中止:", stop)
-        if not ai.get("summary"):
-            diagnose()
+    if (ai.get("summary") or {}).get("auto"):
+        diagnose()                                  # AIが使えなかった原因の切り分け(画面の記録に残る)
 
     ai["model"] = _model["name"]
     ai["updated"] = dt.datetime.now(JST).isoformat(timespec="minutes")
