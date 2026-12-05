@@ -173,6 +173,11 @@ textarea{font:inherit;font-size:16px;color:var(--ink);background:var(--bg);borde
 .tabs button svg{width:22px;height:22px;stroke:currentColor;fill:none;stroke-width:1.8}
 .tabs button[aria-current="page"]{color:var(--accent);font-weight:700}
 
+/* 引っぱって更新(ブラウザ自体の「引っぱって再読み込み」は止めて、アプリの更新を使う) */
+html,body{overscroll-behavior-y:contain}
+.ptr{position:fixed;top:0;left:0;right:0;height:0;overflow:hidden;display:flex;align-items:flex-end;justify-content:center;gap:8px;padding-bottom:10px;font-size:13px;color:var(--muted);background:var(--bg);z-index:4;transition:height .15s}
+.ptr .spin{display:none}
+.ptr.busy .spin{display:inline-block}
 /* 今のタイミング・サイン・AIの解説 */
 .timing{border-radius:10px;padding:8px 12px;border-left:4px solid var(--hold);background:var(--hold-soft);font-size:14px;display:grid;gap:2px}
 .timing p{margin:0}
@@ -199,6 +204,7 @@ textarea{font:inherit;font-size:16px;color:var(--ink);background:var(--bg);borde
 @media (prefers-reduced-motion:no-preference){.sheet-body{animation:up .18s ease-out}@keyframes up{from{transform:translateY(24px);opacity:.6}to{transform:none;opacity:1}}}
 </style>
 
+<div class="ptr" id="ptr" aria-hidden="true"><span class="spin"></span><span id="ptrText">引っぱって更新</span></div>
 <div class="app">
   <header class="top">
     <div>
@@ -332,9 +338,20 @@ const unitOf=i=>i.market==='us'?'USD':i.market==='fund'?'円(1万口あたり)':
 const qtyUnit=i=>i&&i.market==='fund'?'口':'株';
 /* ---------- 自動取得データ(data/market.json) ---------- */
 let MKT=null;
-const autoOf=i=>(MKT&&MKT.items&&MKT.items[i.id])||null;
-const priceOf=i=>{const a=autoOf(i);return a&&a.price!=null?a.price:i.price;};
-const fxRate=()=>(MKT&&MKT.usdjpy)?MKT.usdjpy:state.settings.usdjpy;
+/* 銘柄のデータ: 朝のデータ(財務・チャートなど)に、いまの株価と判定(LIVE)を重ねる */
+const autoOf=i=>{
+  const a=(MKT&&MKT.items&&MKT.items[i.id])||null;
+  const l=liveNewer()&&LIVE.items?LIVE.items[i.id]:null;
+  return l&&!Array.isArray(l)&&a?Object.assign({},a,l,{live:true}):a;
+};
+/* いまの株価と判定(live.json): 取引時間中に約10分おきに更新。朝のデータより新しければ、こちらを使う */
+let LIVE=null;
+const liveNewer=()=>!!(LIVE&&LIVE.updated&&(!MKT||!MKT.updated||LIVE.updated>MKT.updated));
+const livePx=id=>{const l=liveNewer()&&LIVE.items&&LIVE.items[id];if(!l)return null;
+  return Array.isArray(l)?(l[0]!=null?{price:l[0],chg:l[1],date:l[2]}:null):(l.price!=null?{price:l.price,chg:l.chg,date:l.date}:null);};
+const hm=iso=>iso?iso.slice(11,16):'';
+const priceOf=i=>{const l=livePx(i.id);if(l)return l.price;const a=autoOf(i);return a&&a.price!=null?a.price:i.price;};
+const fxRate=()=>(liveNewer()&&LIVE.usdjpy)?LIVE.usdjpy:(MKT&&MKT.usdjpy)?MKT.usdjpy:state.settings.usdjpy;
 /* 2026-12-01 取締役決定: 毎朝の判定はAIを使わず指標だけで行う。AIは「AIに詳しく聞く」を押した銘柄だけ */
 function metricsOf(i){
   const a=autoOf(i);const sm=i.sig&&i.sig.m;
@@ -344,7 +361,8 @@ function metricsOf(i){
 const mdDate=d=>d?`${+d.slice(5,7)}月${+d.slice(8,10)}日`:'';
 function dataStatus(){
   if(!MKT)return'株価データを読み込めませんでした。手入力の値とサンプルの数字で表示しています。';
-  const d=Object.values(MKT.indices||{}).map(x=>x.date).filter(x=>x&&x!==(MKT.indices.USDJPY||{}).date).sort().pop()||'';
+  /* 株価指数(ドル円以外)の終値の日付のうち、いちばん新しいもの */
+  const d=Object.entries(MKT.indices||{}).filter(([k,x])=>k!=='USDJPY'&&x&&x.date).map(([,x])=>x.date).sort().pop()||'';
   return `${mdDate(d)}の終値・${mdDate(MKT.updated.slice(0,10))} ${MKT.updated.slice(11,16)}更新`;
 }
 function valueOf(inst,qty){
@@ -416,7 +434,7 @@ function timingBox(i,r){
   const [txt,cls]=TIMING[r.kind];const cur=i.market==='us'?'ドル':'円';
   const f=v=>Number(v).toLocaleString('ja-JP',{maximumFractionDigits:i.market==='us'?2:0});
   const dip=(a.signs||[]).includes('dip');
-  return `<div class="timing ${cls}"><b>${STYLES[r.st].label}で見ると:${txt}</b>${dip?' <span class="chip">押し目</span>':''}
+  return `<div class="timing ${cls}"><b>${STYLES[r.st].label}で見ると:${txt}</b>${dip?' <span class="chip">押し目</span>':''}${a.live?` <span class="chip">${hm(LIVE.updated)}の株価で判定</span>`:''}
     <p class="small">指標の点数 <b class="num">${r.total>0?'+':''}${r.total.toFixed(1)}</b>(−2〜+2)。良い点・気になる点は下の「判定の根拠」で見られます。</p>
     ${a.tp&&i.market!=='fund'?`<p class="small">値動きに合わせた目安(数日〜数週間の売買向け):利確 <b class="num">${f(a.tp)}${cur}</b>・損切り <b class="num">${f(a.sl)}${cur}</b><span class="muted">(1日の平均の値幅 ${a.atr}% をもとに計算。小林さんのコードの考え方)</span></p>`:''}</div>`;
 }
@@ -524,18 +542,62 @@ function sourceList(src,label){
   return `<details class="src"><summary>${label||'出典'}(${s.length}件)</summary><ul class="small">${s.map(x=>`<li><a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.title||'記事')}</a></li>`).join('')}</ul></details>`;
 }
 function aiSummaryCard(){
-  const ai=MKT&&MKT.ai;
-  if(!ai||!ai.summary||!(ai.summary.lines||[]).length)return MKT?`<section class="card"><div class="card-head"><h2>今朝の市況まとめ</h2><span class="chip">準備中</span></div>
-    <p class="small muted">GeminiのAPIキーをGitHubに登録すると、毎朝8時ごろにAIが市況を3行でまとめ、出典のリンクを付けて表示します。</p></section>`:'';
-  const s=ai.summary;
-  const al=(s.alerts||[]).map(a=>`<li><span class="pill ${a.level==='高'?'warn':'hold'}" style="font-size:11px;padding:1px 8px">${a.level==='高'?'重要':'注意'}</span> ${esc(a.text)}</li>`).join('');
+  const ai=MKT&&MKT.ai;const s=ai&&ai.summary&&(ai.summary.lines||[]).length?ai.summary:null;
+  if(!s&&!LIVE)return'';
+  const al=s?(s.alerts||[]).map(a=>`<li><span class="pill ${a.level==='高'?'warn':'hold'}" style="font-size:11px;padding:1px 8px">${a.level==='高'?'重要':'注意'}</span> ${esc(a.text)}</li>`).join(''):'';
+  const live=LIVE&&(LIVE.lines||[]).length&&liveNewer()?`<span class="label">いまの市況(${mdDate(LIVE.updated.slice(0,10))} ${hm(LIVE.updated)}時点・数字から自動)</span>
+    <ul class="ailines">${LIVE.lines.map(l=>`<li>${esc(l)}</li>`).join('')}</ul>`:'';
   return `<section class="card">
-    <div class="card-head"><h2>今朝の市況まとめ</h2><span class="small muted">${mdDate(s.date)}・AI(Gemini)</span></div>
+    <div class="card-head"><h2>市況</h2><span class="small muted">取引時間中は約10分おきに更新</span></div>
+    ${live}
+    ${s?`<span class="label">今朝のまとめ(${mdDate(s.date)}・${s.auto?'数字から自動で作成。AIの枠が足りない日はこちら':'AI(Gemini)'})</span>
     <ul class="ailines">${s.lines.map(l=>`<li>${esc(l)}</li>`).join('')}</ul>
     ${al?`<span class="label">今日〜今週の注意</span><ul class="small ailist">${al}</ul>`:''}
-    ${sourceList(s.sources)}
+    ${sourceList(s.sources)}`:''}
+    ${aiMarketBlock()}
     <p class="small muted">AIのまとめは間違えることがあります。大事な判断の前は、出典の記事を確かめてください。</p>
   </section>`;
+}
+/* 「AIに今の市況を聞く」(押したときだけ。結果は30分間保存して再表示) */
+const AIM='nisa-ai-market';let aiMktLoading=false;
+function aiMarketBlock(){
+  if(aiMktLoading)return `<div class="ai-ask"><p class="small"><span class="spin" aria-hidden="true"></span> AIが今の市況を調べています(20〜60秒ほど)…</p></div>`;
+  const c=lsGet(AIM,null);const fresh=c&&(Date.now()-c.t)<30*60000;
+  const btn=`<button class="btn ghost small" data-action="ai-market">${c?'AIにもう一度聞く':'AIに今の市況を聞く'}</button> <span class="small muted">今日あと${Math.max(0,AI_DAILY-aiUsed())}回</span>`;
+  if(!c)return `<div class="ai-ask">${btn}</div>`;
+  const d=c.data||{};const L=a=>(Array.isArray(a)?a:[]).filter(Boolean);
+  return `<div class="ai-ask"><details ${fresh?'open':''}><summary>AIが見た今の市況(${mdDate(new Date(c.t).toISOString().slice(0,10))} ${new Date(c.t).toTimeString().slice(0,5)}・${esc(c.model||'Gemini')})</summary><div class="ai-answer">
+    ${L(d.lines).length?`<ul class="ailines">${L(d.lines).map(x=>`<li>${esc(x)}</li>`).join('')}</ul>`:''}
+    ${L(d.watch).length?`<span class="label">これから気をつけること</span><ul class="small">${L(d.watch).map(x=>`<li>${esc(x)}</li>`).join('')}</ul>`:''}
+    ${d.beginner?`<p class="small"><b>初心者向けのひとこと:</b>${esc(d.beginner)}</p>`:''}
+    ${sourceList(c.src,'AIが調べた記事')}</div></details><div style="margin-top:6px">${btn}</div></div>`;
+}
+async function askMarketAI(){
+  const key=aiKey();
+  if(!key){openSheet(`<h2>AIのキーが未設定です</h2><p class="small">「設定」タブの「AIに詳しく聞く(Gemini)」に、GeminiのAPIキーを入れてください。</p>`,'',null);return;}
+  if(aiUsed()>=AI_DAILY){toast('今日の無料枠(20回)を使い切りました。明日また使えます');return;}
+  const IX=(liveNewer()&&LIVE.indices)||(MKT&&MKT.indices)||{};
+  const nums=Object.values(IX).map(x=>`${x.name}: ${x.price}(前日比 ${x.chg}%)`).join('\n');
+  const prompt=`いま(${new Date().toLocaleString('ja-JP')})の株式市場の様子を、株式投資の初心者に分かる言葉でまとめてください。Google検索で、今日〜直近の日本株・米国株・半導体株・為替のニュースを確かめてください。
+参考の数字(15〜20分遅れ):
+${nums}
+出力はJSONだけ。形式: {"lines":["いまの市況を3行で(各70字以内。なぜ動いているかも)"],"watch":["これから数日で気をつける予定やニュース(各50字以内、最大3つ)"],"beginner":"初心者向けのひとこと(60字以内)"}`;
+  aiMktLoading=true;render();
+  const body={systemInstruction:{parts:[{text:AI_SYSTEM}]},contents:[{role:'user',parts:[{text:prompt}]}],tools:[{google_search:{}}],generationConfig:{temperature:0.3}};
+  let msg=null;
+  for(const model of ['gemini-2.5-flash','gemini-2.5-flash-lite','gemini-flash-latest']){
+    try{
+      const res=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,{method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':key},body:JSON.stringify(body)});
+      if(!res.ok){const t=await res.text();msg=res.status===429?'無料枠を使い切ったか、混み合っています。':/API key|API_KEY|PERMISSION/i.test(t)?'APIキーが正しくないようです。「設定」で入れ直してください。':'AIの応答エラー('+res.status+')';if(/API key|API_KEY|PERMISSION/i.test(t))break;continue;}
+      const j=await res.json();const cand=(j.candidates||[{}])[0];
+      const text=((cand.content||{}).parts||[]).map(p=>p.text||'').join('');
+      const m=text.match(/```(?:json)?\s*(\{[\s\S]*?\})\s*```/);const data=JSON.parse(m?m[1]:text.slice(text.indexOf('{'),text.lastIndexOf('}')+1));
+      const src=((cand.groundingMetadata||{}).groundingChunks||[]).map(c=>c.web).filter(w=>w&&w.uri).slice(0,6).map(w=>({title:(w.title||'').slice(0,80),url:w.uri}));
+      lsSet(AIM,{t:Date.now(),model,data,src});msg=null;break;
+    }catch(e){msg=e instanceof SyntaxError?'AIの答えを読み取れませんでした。もう一度試してください。':'通信できませんでした。電波を確認してください。';}
+  }
+  const u=lsGet(AIU,{});lsSet(AIU,{date:todayStr(),n:(u.date===todayStr()?u.n:0)+1});
+  aiMktLoading=false;render();if(msg)toast(msg);
 }
 function aiHotCard(){
   const h=MKT&&MKT.ai&&MKT.ai.hot;if(!h||!(h.items||[]).length)return'';
@@ -580,7 +642,7 @@ async function askAI(id){
   aiLoading.add(id);render();
   const body={systemInstruction:{parts:[{text:AI_SYSTEM}]},contents:[{role:'user',parts:[{text:aiPrompt(i)}]}],tools:[{google_search:{}}],generationConfig:{temperature:0.3}};
   let msg=null;
-  for(const model of ['gemini-2.5-flash','gemini-flash-latest']){
+  for(const model of ['gemini-2.5-flash','gemini-2.5-flash-lite','gemini-flash-latest']){
     try{
       const res=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,{method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':key},body:JSON.stringify(body)});
       if(res.status===429){msg='今日の無料枠を使い切ったか、混み合っています。時間をおいて試してください。';continue;}
@@ -648,9 +710,10 @@ function viewHome(){
   </section>`:'';
   const shortWarn=s.style==='short'?`<div class="banner warn"><p><b>短期スタイルの注意</b>:NISAでは売っても、その年のうちは枠が戻りません。売買を繰り返すと枠を早く使い切ってしまいます。</p></div>`:'';
   const IDX=[['N225','日経平均',0],['SPX','S&P500',0],['SOX','SOX指数(米国半導体)',0],['USDJPY','ドル円',2]];
-  const mkt=MKT&&MKT.indices?`<section class="card">
-    <div class="card-head"><h2>マーケット</h2><span class="small muted">${esc(dataStatus())}</span></div>
-    <div class="idx">${IDX.map(([k,l,d])=>{const x=MKT.indices[k];if(!x)return'';return `<div><div class="label">${l}</div><div class="num" style="font-size:17px;font-weight:600">${x.price.toLocaleString('ja-JP',{minimumFractionDigits:d,maximumFractionDigits:d})}</div><div class="num small ${x.chg>=0?'up':'down'}">${pct(x.chg)}</div></div>`;}).join('')}</div>
+  const IX=liveNewer()&&LIVE.indices?LIVE.indices:(MKT&&MKT.indices);
+  const mkt=IX?`<section class="card">
+    <div class="card-head"><h2>マーケット</h2><span class="small muted">${liveNewer()?`${mdDate(LIVE.updated.slice(0,10))} ${hm(LIVE.updated)}時点(日本株は約20分遅れ)`:esc(dataStatus())} <button class="link" data-action="refresh">更新</button></span></div>
+    <div class="idx">${IDX.map(([k,l,d])=>{const x=IX[k];if(!x)return'';return `<div><div class="label">${l}</div><div class="num" style="font-size:17px;font-weight:600">${x.price.toLocaleString('ja-JP',{minimumFractionDigits:d,maximumFractionDigits:d})}</div><div class="num small ${x.chg>=0?'up':'down'}">${pct(x.chg)}</div></div>`;}).join('')}</div>
   </section>`:`<div class="banner warn"><p>${esc(dataStatus())}</p></div>`;
   return `${sampleBanner()}${shortWarn}${mkt}${aiSummaryCard()}${recCard}
   <section class="card">
@@ -732,7 +795,7 @@ function instCard(i,L,rank,score,fit){
   return `<article class="inst">
     <div class="row"><div>${rank?`<span class="inst-rank">${rank}位</span>`:''}<span class="inst-name">${esc(i.name)}</span><span class="inst-code">${esc(i.code)}</span></div><span class="pill ${r.kind}">${r.label}</span></div>
     <div class="inst-meta"><span class="chip">${MARKET[i.market]}</span>${i.sector?`<span class="chip">${esc(i.sector)}</span>`:''}${score!=null?`<span>おすすめ度 <b class="num" style="color:var(--ink)">${sgn(score)}</b></span>`:''}</div>
-    ${autoOf(i)?(()=>{const a=autoOf(i);return `<div class="price-line"><span>現在値</span><b class="num" style="color:var(--ink);font-size:16px">${Number(a.price).toLocaleString('ja-JP')}</b><span>${unitOf(i)}</span>${a.chg!=null?`<span class="num ${a.chg>=0?'up':'down'}">${pct(a.chg)}</span>`:''}<span class="chip">${mdDate(a.date)}終値・自動</span></div>`;})()
+    ${autoOf(i)?(()=>{const a=autoOf(i),l=livePx(i.id);const p=l?l.price:a.price,c=l?l.chg:a.chg;return `<div class="price-line"><span>現在値</span><b class="num" style="color:var(--ink);font-size:16px">${Number(p).toLocaleString('ja-JP')}</b><span>${unitOf(i)}</span>${c!=null?`<span class="num ${c>=0?'up':'down'}">${pct(c)}</span>`:''}<span class="chip">${l?`${hm(LIVE.updated)}時点・自動`:`${mdDate(a.date)}終値・自動`}</span></div>`;})()
       :`<div class="price-line"><label for="p-${esc(i.id)}">現在値</label><input class="num" id="p-${esc(i.id)}" type="number" inputmode="decimal" step="any" min="0" data-price="${esc(i.id)}" value="${i.price!=null?i.price:''}" placeholder="未入力"><span>${unitOf(i)}</span><span class="chip">手入力</span></div>`}
     ${holdHtml}
     ${timingBox(i,r)}
@@ -900,7 +963,7 @@ function viewSettings(){
       <button class="btn ghost small" data-action="reset">すべて初期化</button>
     </div>
   </section>
-  <p class="small muted" style="text-align:center">表示は判断の材料です。売買の最終判断はご自身で行ってください。<br>データ:${MKT?esc(MKT.source):'未取得'}<br>試作品 v0.9(指標による判定+AIに詳しく聞く)</p>`;
+  <p class="small muted" style="text-align:center">表示は判断の材料です。売買の最終判断はご自身で行ってください。<br>データ:${MKT?esc(MKT.source):'未取得'}<br>試作品 v0.11(いまの市況の自動更新・指標による判定・AIに詳しく聞く)</p>`;
 }
 
 /* ---------- render ---------- */
@@ -1035,6 +1098,8 @@ document.addEventListener('click',e=>{
     if(state.trades.length){toast('売買記録があるときはサンプルを入れられません');return;}
     applySample(state);save();render();toast('サンプルを入れました');return;}
   if(act==='ai-ask'){askAI(a.dataset.id);return;}
+  if(act==='ai-market'){askMarketAI();return;}
+  if(act==='refresh'){refreshAll();return;}
   if(act==='ai-key-save'){const el=document.getElementById('aiKeyIn');
     /* コピーで混ざる空白・改行・目に見えない文字を取り除く。キーの形はGoogleが変えることがあるので厳しく決めつけない */
     const v=(el&&el.value||'').replace(/[\s​-‍⁠﻿]/g,'');
@@ -1091,6 +1156,45 @@ const getJson=u=>fetch(u,{cache:'no-store'}).then(r=>r.ok?r.json():null);
 getJson('data/market.json').catch(()=>null)
   .then(j=>j&&j.items?j:(location.hostname.endsWith('github.io')?getJson(RAW).catch(()=>null):null))
   .then(j=>{if(j&&j.items){MKT=j;render();}});
+/* いまの株価と判定: 開いている間は3分おきに読み直す(GitHub側は取引時間中に約10分おきに live ブランチへ保存) */
+const LIVE_URL=location.hostname.endsWith('github.io')?'https://raw.githubusercontent.com/koba-ramu/nisa-signal/live/live.json':'data/live.json';
+function loadLive(force){
+  if(!force&&document.visibilityState==='hidden')return Promise.resolve(false);
+  return getJson(LIVE_URL+'?t='+Date.now()).catch(()=>null).then(j=>{
+    if(!j||!j.updated||(LIVE&&LIVE.updated===j.updated))return false;
+    LIVE=j;
+    const typing=document.activeElement&&/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
+    if(force||(!typing&&sheet.hidden&&(tab==='home'||tab==='stocks')))render();
+    return true;
+  });
+}
+loadLive();setInterval(loadLive,3*60000);
+document.addEventListener('visibilitychange',()=>loadLive());
+
+/* ---------- 引っぱって更新: 画面のいちばん上で下に引っぱると、GitHub が集めた最新のデータを読み直す ---------- */
+let refreshing=false;
+async function refreshAll(){
+  if(refreshing)return;refreshing=true;ptrShow(56,'更新中…',true);
+  const before=(LIVE&&LIVE.updated)||(MKT&&MKT.updated)||'';
+  const m=await getJson('data/market.json?t='+Date.now()).catch(()=>null)
+    .then(j=>j&&j.items?j:(location.hostname.endsWith('github.io')?getJson(RAW+'?t='+Date.now()).catch(()=>null):null));
+  if(m&&m.items&&(!MKT||m.updated!==MKT.updated))MKT=m;
+  await loadLive(true);
+  render();
+  const now=liveNewer()?LIVE.updated:(MKT&&MKT.updated)||'';
+  toast(!now?'データを読み込めませんでした。電波を確認してください':now!==before?`${mdDate(now.slice(0,10))} ${hm(now)}時点のデータに更新しました`:`すでに最新です(${mdDate(now.slice(0,10))} ${hm(now)}時点)`);
+  refreshing=false;ptrShow(0);
+}
+const ptr=document.getElementById('ptr'),ptrText=document.getElementById('ptrText');
+function ptrShow(h,text,spin){ptr.style.height=h+'px';ptr.classList.toggle('busy',!!spin);if(text)ptrText.textContent=text;}
+let ptrY=null,ptrH=0;
+document.addEventListener('touchstart',e=>{ptrY=(window.scrollY<=0&&sheet.hidden&&!refreshing&&e.touches.length===1)?e.touches[0].clientY:null;ptrH=0;},{passive:true});
+document.addEventListener('touchmove',e=>{
+  if(ptrY==null)return;const dy=e.touches[0].clientY-ptrY;
+  if(dy<=0||window.scrollY>0){ptrH=0;ptrShow(0);return;}
+  ptrH=Math.min(dy*0.5,90);ptrShow(ptrH,ptrH>=60?'離すと更新':'引っぱって更新');
+},{passive:true});
+document.addEventListener('touchend',()=>{if(ptrY==null)return;ptrY=null;if(ptrH>=60)refreshAll();else ptrShow(0);});
 /* ホーム画面に追加したとき、電波がなくても前回の内容で開けるようにする(公開ページのときだけ) */
 if('serviceWorker' in navigator&&location.hostname.endsWith('github.io')){
   navigator.serviceWorker.register('sw.js').catch(()=>{});}
