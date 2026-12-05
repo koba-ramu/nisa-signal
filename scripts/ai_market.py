@@ -226,6 +226,27 @@ def rule_summary(market):
     return {"lines": lines[:3], "alerts": [], "sources": [], "big": big, "auto": True}
 
 
+def rule_hot(market):
+    """AIが使えない週の予備: 候補の銘柄の中から、今週よく動いた・出来高が急増した・最高値を更新した銘柄を数字で選ぶ。"""
+    rows = []
+    for i, m in market.get("items", {}).items():
+        c = m.get("closes") or []
+        if m.get("market") not in ("jp", "us") or len(c) < 6 or not c[-6]:
+            continue
+        r5 = (c[-1] / c[-6] - 1) * 100
+        volx = m.get("volx") or 0
+        high = "high52" in (m.get("signs") or [])
+        score = abs(r5) + (5 if volx >= 1.8 else 0) + (5 if high else 0)
+        why = [f"5日で{r5:+.1f}%"]
+        if volx >= 1.5:
+            why.append(f"出来高が普段の{volx:.1f}倍")
+        if high:
+            why.append("1年の最高値を更新")
+        rows.append((score, {"name": m.get("name", i), "ticker": m.get("code", i), "market": m["market"], "reason": "・".join(why)}))
+    rows.sort(key=lambda x: -x[0])
+    return {"date": dt.datetime.now(JST).date().isoformat(), "items": [r[1] for r in rows[:5]], "sources": [], "auto": True}
+
+
 def judge_batch(items):
     rows = []
     for x in items:
@@ -334,8 +355,9 @@ def main():
     ai = market.get("ai") or {}
     errors = []
     if not KEY:
-        print("GEMINI_API_KEY が未設定のため、市況まとめは数字から自動で作ります")
+        print("GEMINI_API_KEY が未設定のため、市況まとめと注目の銘柄は数字から自動で作ります")
         ai["summary"] = dict(rule_summary(market), date=today.isoformat())
+        ai["hot"] = rule_hot(market)
         ai["updated"] = dt.datetime.now(JST).isoformat(timespec="minutes")
         market["ai"] = ai
         DATA.write_text(json.dumps(market, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
@@ -358,8 +380,10 @@ def main():
         ai["summary"]["date"] = today.isoformat()
         log("市況まとめ: AIが使えないため、数字から自動で作成")
 
+    # 話題の銘柄は週1回。前回が数字からの予備(auto)なら、AIが使えるようになっていないか毎日試す
     hot = ai.get("hot")
-    if not stop and (not hot or (today - dt.date.fromisoformat(hot["date"])).days >= 7):  # 話題の銘柄は週1回
+    due = not hot or hot.get("auto") or (today - dt.date.fromisoformat(hot["date"])).days >= 7
+    if due and not stop:
         try:
             time.sleep(WAIT)
             log("話題の銘柄: 開始")
@@ -369,6 +393,11 @@ def main():
             stop = str(e)
         except Exception as e:
             errors.append(f"話題の銘柄: {e}")
+    hot = ai.get("hot")
+    if not hot or (hot.get("auto") and hot.get("date") != today.isoformat()) or \
+            (not hot.get("auto") and (today - dt.date.fromisoformat(hot["date"])).days >= 7):
+        ai["hot"] = rule_hot(market)                  # AIが使えない間は、数字から毎日選び直す
+        log("話題の銘柄: AIが使えないため、数字から自動で選択")
 
     # 2026-12-01 取締役決定: 銘柄ごとの判定は毎朝AIでは行わない(指標だけで判断する)。
     # AIは、アプリで小林さんが「AIに詳しく聞く」を押した銘柄だけに使う(無料枠をそちらに残す)。
