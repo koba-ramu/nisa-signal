@@ -550,7 +550,7 @@ function aiSummaryCard(){
   return `<section class="card">
     <div class="card-head"><h2>市況</h2><span class="small muted">取引時間中は約10分おきに更新</span></div>
     ${live}
-    ${s?`<span class="label">今朝のまとめ(${mdDate(s.date)}・${s.auto?'数字から自動で作成。AIの枠が足りない日はこちら':'AI(Gemini)'})</span>
+    ${s?`<span class="label">今朝のまとめ(${mdDate(s.date)}・${s.auto?'数字から自動で作成。AIが使えない日はこちら':String(s.model||'').includes('検索なし')?'AI(Gemini)がニュース見出しから作成':'AI(Gemini)'})</span>
     <ul class="ailines">${s.lines.map(l=>`<li>${esc(l)}</li>`).join('')}</ul>
     ${al?`<span class="label">今日〜今週の注意</span><ul class="small ailist">${al}</ul>`:''}
     ${sourceList(s.sources)}`:''}
@@ -567,7 +567,7 @@ function aiMarketBlock(){
   if(!c)return `<div class="ai-ask">${btn}</div>`;
   const d=c.data||{};const L=a=>(Array.isArray(a)?a:[]).filter(Boolean);
   return `<div class="ai-ask"><details ${fresh?'open':''}><summary>AIが見た今の市況(${mdDate(new Date(c.t).toISOString().slice(0,10))} ${new Date(c.t).toTimeString().slice(0,5)}・${esc(c.model||'Gemini')})</summary><div class="ai-answer">
-    ${c.searched===false?'<p class="small muted">※ 検索なしのモデルで答えています。最新のニュースは入っていない可能性があります。</p>':''}
+    ${c.searched===false?`<p class="small muted">※ ${(c.src||[]).length?'AIの検索が使えないため、アプリが集めたGoogle ニュースの見出しをAIに渡して答えています。':'検索なしのモデルで答えています。最新のニュースは入っていない可能性があります。'}</p>`:''}
     ${L(d.lines).length?`<ul class="ailines">${L(d.lines).map(x=>`<li>${esc(x)}</li>`).join('')}</ul>`:''}
     ${L(d.watch).length?`<span class="label">これから気をつけること</span><ul class="small">${L(d.watch).map(x=>`<li>${esc(x)}</li>`).join('')}</ul>`:''}
     ${d.beginner?`<p class="small"><b>初心者向けのひとこと:</b>${esc(d.beginner)}</p>`:''}
@@ -583,7 +583,8 @@ async function askMarketAI(){
 ${nums}
 出力はJSONだけ。形式: {"lines":["いまの市況を3行で(各70字以内。なぜ動いているかも)"],"watch":["これから数日で気をつける予定やニュース(各50字以内、最大3つ)"],"beginner":"初心者向けのひとこと(60字以内)"}`;
   aiMktLoading=true;render();
-  try{const r=await callGemini(prompt);lsSet(AIM,{t:Date.now(),model:r.model,searched:r.searched,data:r.data,src:r.src});}
+  const nw=await loadNews();const heads=(liveNewer()&&LIVE.headlines&&LIVE.headlines.length?LIVE.headlines:(nw.market||[]));
+  try{const r=await callGemini(prompt,heads);lsSet(AIM,{t:Date.now(),model:r.model,searched:r.searched,data:r.data,src:r.src});}
   catch(e){aiMktLoading=false;render();aiFailSheet(e);return;}
   aiMktLoading=false;render();
 }
@@ -628,7 +629,8 @@ async function askAI(id){
   if(!key){openSheet(`<h2>AIのキーが未設定です</h2><p class="small">「設定」タブの「AIに詳しく聞く(Gemini)」に、GeminiのAPIキーを入れてください。キーはこのスマホの中だけに保存されます。</p>`,'',null);return;}
   aiLoading.add(id);render();
   try{
-    const r=await callGemini(aiPrompt(i));
+    const nw=await loadNews();
+    const r=await callGemini(aiPrompt(i),(nw.items&&nw.items[id])||[]);
     const cache=lsGet(AIC,{});cache[id]={date:todayStr(),at:new Date().toTimeString().slice(0,5),model:r.model,searched:r.searched,data:r.data,src:r.src};
     const ks=Object.keys(cache);if(ks.length>60)ks.sort((a,b)=>(cache[a].date||'').localeCompare(cache[b].date||'')).slice(0,ks.length-60).forEach(k=>delete cache[k]);
     lsSet(AIC,cache);
@@ -643,7 +645,11 @@ const AI_ROUTES=[
   {model:'gemini-3.8-flash',search:false},{model:'gemini-3.6-flash',search:false},
   {model:'gemini-2.5-flash-lite',search:false},{model:'gemini-2.5-flash',search:false},{model:'gemini-flash-latest',search:false}];
 const AIR='nisa-ai-route';
-const AI_SYSTEM_NS='あなたは株式投資の初心者に寄り添う、誠実な解説者です。今回はGoogle検索が使えません。あなたが知っている範囲で答え、最近の出来事が分からないときは「検索が使えないため、最新のニュースは分かりません」と書いてください。推測で事実を作らないでください。数字は質問に書かれた値を使ってください。売買の指示ではなく、判断の材料を分かりやすく示すのが役割です。日本語で、指定されたJSONだけを出力してください。';
+const AI_SYSTEM_NS='あなたは株式投資の初心者に寄り添う、誠実な解説者です。今回はGoogle検索が使えません。最近の出来事は、質問に付けた「ニュース見出し」だけを根拠にし、見出しにないことを事実として書かないでください。見出しがない、または分からないときは「最新のニュースは分かりません」と書いてください。数字は質問に書かれた値を使ってください。売買の指示ではなく、判断の材料を分かりやすく示すのが役割です。日本語で、指定されたJSONだけを出力してください。';
+/* ニュース見出し(GitHub が毎朝 Google ニュースから集めた data/news.json)。検索なしのAIに渡す材料 */
+let NEWS=null;
+const loadNews=()=>NEWS?Promise.resolve(NEWS):getJson('data/news.json?t='+Date.now()).catch(()=>null).then(j=>{NEWS=j||{market:[],items:{}};return NEWS;});
+const headText=h=>h.map(x=>`- ${(x.d||'').slice(5,16).replace('T',' ')} ${x.t}(${x.s||''})`).join('\n');
 function aiReason(status,body){
   const e=(body&&body.error)||{};const msg=String(e.message||'').slice(0,200);
   const v=[];(e.details||[]).forEach(d=>(d.violations||[]).forEach(x=>v.push(x)));
@@ -661,8 +667,9 @@ function aiReason(status,body){
   else why='エラー('+status+')';
   return{why,detail:[msg,ids].filter(Boolean).join(' / ')};
 }
-async function geminiOnce(route,prompt,key){
-  const body={systemInstruction:{parts:[{text:route.search?AI_SYSTEM:AI_SYSTEM_NS}]},contents:[{role:'user',parts:[{text:route.search?prompt:prompt.replace(/Google検索で[^。]*。/g,'')}]}],generationConfig:{temperature:0.3}};
+async function geminiOnce(route,prompt,key,heads){
+  const ns=prompt.replace(/Google検索で[^。]*。/g,'')+(heads&&heads.length?`\n\n直近のニュース見出し(Google ニュース。「最近の出来事」はこれだけを根拠に):\n${headText(heads.slice(0,12))}`:'');
+  const body={systemInstruction:{parts:[{text:route.search?AI_SYSTEM:AI_SYSTEM_NS}]},contents:[{role:'user',parts:[{text:route.search?prompt:ns}]}],generationConfig:{temperature:0.3}};
   if(route.search)body.tools=[{google_search:{}}];
   let res;
   try{res=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${route.model}:generateContent`,{method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':key},body:JSON.stringify(body)});}
@@ -674,12 +681,13 @@ async function geminiOnce(route,prompt,key){
   const src=((cand.groundingMetadata||{}).groundingChunks||[]).map(c=>c.web).filter(w=>w&&w.uri).slice(0,6).map(w=>({title:(w.title||'').slice(0,80),url:w.uri}));
   return{ok:true,text,src};
 }
-async function callGemini(prompt){
+async function callGemini(prompt,heads){
   const key=aiKey();const tried=[];
   const last=lsGet(AIR,null);
   const routes=last?[last,...AI_ROUTES.filter(r=>!(r.model===last.model&&r.search===last.search))]:AI_ROUTES;
   for(const route of routes){
-    const r=await geminiOnce(route,prompt,key);
+    const r=await geminiOnce(route,prompt,key,heads);
+    if(r.ok&&!route.search)r.src=(heads||[]).filter(x=>safeUrl(x.u)).slice(0,6).map(x=>({title:`${x.t.slice(0,70)}(${x.s||''})`,url:x.u}));
     if(!r.ok){tried.push({route,status:r.status,reason:r.reason});
       if(r.status===400&&/APIキー/.test(r.reason.why))break;            // キーが違うときは、他のモデルを試しても同じ
       if(r.status===0)break;
@@ -722,7 +730,7 @@ function aiAskBlock(i){
   if(!c)return `<div class="ai-ask">${btn}</div>`;
   const d=c.data||{};const L=a=>(Array.isArray(a)?a:[]).filter(Boolean);
   return `<div class="ai-ask"><details open><summary>AIの解説(${mdDate(c.date)} ${esc(c.at||'')}・${esc(c.model||'Gemini')})</summary><div class="ai-answer">
-    ${c.searched===false?'<p class="small muted">※ 検索なしのモデルで答えています。「最近の出来事」は古いか、分からない場合があります。値動きの数字はアプリの最新の値です。</p>':''}
+    ${c.searched===false?`<p class="small muted">※ ${(c.src||[]).length?'AIの検索が使えないため、アプリが毎朝集めたGoogle ニュースの見出しをAIに渡して答えています(「最近の出来事」はその見出しにもとづきます)。':'検索なしのモデルで答えています。「最近の出来事」は古いか、分からない場合があります。'}値動きの数字はアプリの最新の値です。</p>`:''}
     ${d.timing?`<div class="timing ${AI_TIMING_CLS[d.timing]||'wait'}"><b>AIの見立て:${esc(d.timing)}</b>${d.confidence?` <span class="chip">確信度 ${esc(d.confidence)}</span>`:''}${d.timing_reason?`<p class="small">${esc(d.timing_reason)}</p>`:''}</div>`:''}
     ${d.company?`<span class="label">どんな会社?</span><p class="small">${esc(d.company)}</p>`:''}
     ${L(d.news).length?`<span class="label">最近の出来事</span><ul class="small">${L(d.news).map(x=>`<li>${esc(x)}</li>`).join('')}</ul>`:''}
@@ -1015,7 +1023,7 @@ function viewSettings(){
       <button class="btn ghost small" data-action="reset">すべて初期化</button>
     </div>
   </section>
-  <p class="small muted" style="text-align:center">表示は判断の材料です。売買の最終判断はご自身で行ってください。<br>データ:${MKT?esc(MKT.source):'未取得'}<br>試作品 v0.11(いまの市況の自動更新・指標による判定・AIに詳しく聞く)</p>`;
+  <p class="small muted" style="text-align:center">表示は判断の材料です。売買の最終判断はご自身で行ってください。<br>データ:${MKT?esc(MKT.source):'未取得'}<br>試作品 v0.12(ニュース見出し・いまの株価・指標による判定・AIに詳しく聞く)</p>`;
 }
 
 /* ---------- render ---------- */
