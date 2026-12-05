@@ -563,10 +563,11 @@ const AIM='nisa-ai-market';let aiMktLoading=false;
 function aiMarketBlock(){
   if(aiMktLoading)return `<div class="ai-ask"><p class="small"><span class="spin" aria-hidden="true"></span> AIが今の市況を調べています(20〜60秒ほど)…</p></div>`;
   const c=lsGet(AIM,null);const fresh=c&&(Date.now()-c.t)<30*60000;
-  const btn=`<button class="btn ghost small" data-action="ai-market">${c?'AIにもう一度聞く':'AIに今の市況を聞く'}</button> <span class="small muted">今日あと${Math.max(0,AI_DAILY-aiUsed())}回</span>`;
+  const btn=`<button class="btn ghost small" data-action="ai-market">${c?'AIにもう一度聞く':'AIに今の市況を聞く'}</button> <span class="small muted">今日 ${aiUsed()}回利用</span>`;
   if(!c)return `<div class="ai-ask">${btn}</div>`;
   const d=c.data||{};const L=a=>(Array.isArray(a)?a:[]).filter(Boolean);
   return `<div class="ai-ask"><details ${fresh?'open':''}><summary>AIが見た今の市況(${mdDate(new Date(c.t).toISOString().slice(0,10))} ${new Date(c.t).toTimeString().slice(0,5)}・${esc(c.model||'Gemini')})</summary><div class="ai-answer">
+    ${c.searched===false?'<p class="small muted">※ 検索なしのモデルで答えています。最新のニュースは入っていない可能性があります。</p>':''}
     ${L(d.lines).length?`<ul class="ailines">${L(d.lines).map(x=>`<li>${esc(x)}</li>`).join('')}</ul>`:''}
     ${L(d.watch).length?`<span class="label">これから気をつけること</span><ul class="small">${L(d.watch).map(x=>`<li>${esc(x)}</li>`).join('')}</ul>`:''}
     ${d.beginner?`<p class="small"><b>初心者向けのひとこと:</b>${esc(d.beginner)}</p>`:''}
@@ -575,7 +576,6 @@ function aiMarketBlock(){
 async function askMarketAI(){
   const key=aiKey();
   if(!key){openSheet(`<h2>AIのキーが未設定です</h2><p class="small">「設定」タブの「AIに詳しく聞く(Gemini)」に、GeminiのAPIキーを入れてください。</p>`,'',null);return;}
-  if(aiUsed()>=AI_DAILY){toast('今日の無料枠(20回)を使い切りました。明日また使えます');return;}
   const IX=(liveNewer()&&LIVE.indices)||(MKT&&MKT.indices)||{};
   const nums=Object.values(IX).map(x=>`${x.name}: ${x.price}(前日比 ${x.chg}%)`).join('\n');
   const prompt=`いま(${new Date().toLocaleString('ja-JP')})の株式市場の様子を、株式投資の初心者に分かる言葉でまとめてください。Google検索で、今日〜直近の日本株・米国株・半導体株・為替のニュースを確かめてください。
@@ -583,29 +583,17 @@ async function askMarketAI(){
 ${nums}
 出力はJSONだけ。形式: {"lines":["いまの市況を3行で(各70字以内。なぜ動いているかも)"],"watch":["これから数日で気をつける予定やニュース(各50字以内、最大3つ)"],"beginner":"初心者向けのひとこと(60字以内)"}`;
   aiMktLoading=true;render();
-  const body={systemInstruction:{parts:[{text:AI_SYSTEM}]},contents:[{role:'user',parts:[{text:prompt}]}],tools:[{google_search:{}}],generationConfig:{temperature:0.3}};
-  let msg=null;
-  for(const model of ['gemini-2.5-flash','gemini-2.5-flash-lite','gemini-flash-latest']){
-    try{
-      const res=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,{method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':key},body:JSON.stringify(body)});
-      if(!res.ok){const t=await res.text();msg=res.status===429?'無料枠を使い切ったか、混み合っています。':/API key|API_KEY|PERMISSION/i.test(t)?'APIキーが正しくないようです。「設定」で入れ直してください。':'AIの応答エラー('+res.status+')';if(/API key|API_KEY|PERMISSION/i.test(t))break;continue;}
-      const j=await res.json();const cand=(j.candidates||[{}])[0];
-      const text=((cand.content||{}).parts||[]).map(p=>p.text||'').join('');
-      const m=text.match(/```(?:json)?\s*(\{[\s\S]*?\})\s*```/);const data=JSON.parse(m?m[1]:text.slice(text.indexOf('{'),text.lastIndexOf('}')+1));
-      const src=((cand.groundingMetadata||{}).groundingChunks||[]).map(c=>c.web).filter(w=>w&&w.uri).slice(0,6).map(w=>({title:(w.title||'').slice(0,80),url:w.uri}));
-      lsSet(AIM,{t:Date.now(),model,data,src});msg=null;break;
-    }catch(e){msg=e instanceof SyntaxError?'AIの答えを読み取れませんでした。もう一度試してください。':'通信できませんでした。電波を確認してください。';}
-  }
-  const u=lsGet(AIU,{});lsSet(AIU,{date:todayStr(),n:(u.date===todayStr()?u.n:0)+1});
-  aiMktLoading=false;render();if(msg)toast(msg);
+  try{const r=await callGemini(prompt);lsSet(AIM,{t:Date.now(),model:r.model,searched:r.searched,data:r.data,src:r.src});}
+  catch(e){aiMktLoading=false;render();aiFailSheet(e);return;}
+  aiMktLoading=false;render();
 }
 function aiHotCard(){
   const h=MKT&&MKT.ai&&MKT.ai.hot;if(!h||!(h.items||[]).length)return'';
   return `<section class="card">
-    <div class="card-head"><h2>AIが見つけた話題の銘柄</h2><span class="small muted">${mdDate(h.date)}・週1回</span></div>
+    <div class="card-head"><h2>${h.auto?'今週の注目銘柄':'AIが見つけた話題の銘柄'}</h2><span class="small muted">${mdDate(h.date)}・${h.auto?'数字から自動で選択':'AI(週1回)'}</span></div>
     <ul class="small ailist">${h.items.map(x=>`<li><b>${esc(x.name)}</b> <span class="chip">${x.market==='jp'?'日本株':'米国株'} ${esc(x.ticker)}</span><br><span class="muted">${esc(x.reason)}</span></li>`).join('')}</ul>
     ${sourceList(h.sources)}
-    <p class="small muted">候補の銘柄に入っていない銘柄です。株価と判定を見たいときは、ラムに候補への追加を頼んでください。</p>
+    <p class="small muted">${h.auto?'AIが使えない間は、候補の銘柄の中から「この5日でよく動いた・出来高が急に増えた・1年の最高値を更新した」銘柄を、毎日数字で選び直しています。':'候補の銘柄に入っていない銘柄です。株価と判定を見たいときは、ラムに候補への追加を頼んでください。'}</p>
   </section>`;
 }
 /* ---------- 「AIに詳しく聞く」(押したときだけ Gemini に問い合わせる) ----------
@@ -638,40 +626,103 @@ async function askAI(id){
   const i=instById(id)||universe().find(x=>x.id===id);if(!i)return;
   const key=aiKey();
   if(!key){openSheet(`<h2>AIのキーが未設定です</h2><p class="small">「設定」タブの「AIに詳しく聞く(Gemini)」に、GeminiのAPIキーを入れてください。キーはこのスマホの中だけに保存されます。</p>`,'',null);return;}
-  if(aiUsed()>=AI_DAILY){toast('今日の無料枠(20回)を使い切りました。明日また使えます');return;}
   aiLoading.add(id);render();
-  const body={systemInstruction:{parts:[{text:AI_SYSTEM}]},contents:[{role:'user',parts:[{text:aiPrompt(i)}]}],tools:[{google_search:{}}],generationConfig:{temperature:0.3}};
-  let msg=null;
-  for(const model of ['gemini-2.5-flash','gemini-2.5-flash-lite','gemini-flash-latest']){
-    try{
-      const res=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,{method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':key},body:JSON.stringify(body)});
-      if(res.status===429){msg='今日の無料枠を使い切ったか、混み合っています。時間をおいて試してください。';continue;}
-      if(res.status===400||res.status===403){const t=await res.text();msg=/API key|API_KEY|PERMISSION/i.test(t)?'APIキーが正しくないようです。「設定」で入れ直してください。':'AIに断られました('+res.status+')。';if(/API key|API_KEY|PERMISSION/i.test(t))break;continue;}
-      if(res.status===404){msg='モデルが見つかりませんでした。';continue;}
-      if(!res.ok){msg='AIの応答エラー('+res.status+')';continue;}
-      const j=await res.json();const cand=(j.candidates||[{}])[0];
-      const text=((cand.content||{}).parts||[]).map(p=>p.text||'').join('');
-      const m=text.match(/```(?:json)?\s*(\{[\s\S]*?\})\s*```/);const raw=m?m[1]:text.slice(text.indexOf('{'),text.lastIndexOf('}')+1);
-      const data=JSON.parse(raw);
-      const src=((cand.groundingMetadata||{}).groundingChunks||[]).map(c=>c.web).filter(w=>w&&w.uri).slice(0,6).map(w=>({title:(w.title||'').slice(0,80),url:w.uri}));
-      const cache=lsGet(AIC,{});cache[id]={date:todayStr(),at:new Date().toTimeString().slice(0,5),model,data,src};
-      Object.keys(cache).forEach(k=>{if(cache[k].date<todayStr().slice(0,8)+'01'&&Object.keys(cache).length>60)delete cache[k];});
-      lsSet(AIC,cache);msg=null;break;
-    }catch(e){msg=e instanceof SyntaxError?'AIの答えを読み取れませんでした。もう一度試してください。':'通信できませんでした。電波を確認してください。';}
-  }
-  const u=lsGet(AIU,{});lsSet(AIU,{date:todayStr(),n:(u.date===todayStr()?u.n:0)+1});
+  try{
+    const r=await callGemini(aiPrompt(i));
+    const cache=lsGet(AIC,{});cache[id]={date:todayStr(),at:new Date().toTimeString().slice(0,5),model:r.model,searched:r.searched,data:r.data,src:r.src};
+    const ks=Object.keys(cache);if(ks.length>60)ks.sort((a,b)=>(cache[a].date||'').localeCompare(cache[b].date||'')).slice(0,ks.length-60).forEach(k=>delete cache[k]);
+    lsSet(AIC,cache);
+  }catch(e){aiLoading.delete(id);render();aiFailSheet(e);return;}
   aiLoading.delete(id);render();
-  if(msg)toast(msg);
+}
+/* ---------- Gemini の呼び出し(共通) ----------
+   無料枠で「Google検索付き」が使えるのは一部のモデルだけ(2026-12 の料金表)。
+   検索付きが断られたら、検索なしのモデルに自動で切り替える。断られた理由は、Googleの返事のまま記録して見せる。 */
+const AI_ROUTES=[
+  {model:'gemini-2.5-flash',search:true},{model:'gemini-2.5-flash-lite',search:true},
+  {model:'gemini-3.8-flash',search:false},{model:'gemini-3.6-flash',search:false},
+  {model:'gemini-2.5-flash-lite',search:false},{model:'gemini-2.5-flash',search:false},{model:'gemini-flash-latest',search:false}];
+const AIR='nisa-ai-route';
+const AI_SYSTEM_NS='あなたは株式投資の初心者に寄り添う、誠実な解説者です。今回はGoogle検索が使えません。あなたが知っている範囲で答え、最近の出来事が分からないときは「検索が使えないため、最新のニュースは分かりません」と書いてください。推測で事実を作らないでください。数字は質問に書かれた値を使ってください。売買の指示ではなく、判断の材料を分かりやすく示すのが役割です。日本語で、指定されたJSONだけを出力してください。';
+function aiReason(status,body){
+  const e=(body&&body.error)||{};const msg=String(e.message||'').slice(0,200);
+  const v=[];(e.details||[]).forEach(d=>(d.violations||[]).forEach(x=>v.push(x)));
+  const ids=v.map(x=>`${x.quotaId||''}${x.quotaValue!=null?'(上限 '+x.quotaValue+')':''}`).join('、');
+  let why;
+  if(status===429){
+    if(v.some(x=>String(x.quotaValue)==='0')||/limit: ?0\b/.test(msg))why='このモデルは、このキーの無料枠では使えません(上限が0回)';
+    else if(v.some(x=>/PerDay/i.test(x.quotaId||'')))why='1日の上限に達しています';
+    else if(v.some(x=>/PerMinute/i.test(x.quotaId||''))||/retry in/i.test(msg))why='1分あたりの上限です(少し待てば使えます)';
+    else why='回数の制限で断られました(種類は下のGoogleの返事を参照)';
+  }else if(status===400&&/API key not valid|API_KEY_INVALID/i.test(msg))why='APIキーが正しくありません';
+  else if(status===403)why='このキーでは使う権限がありません(キーの制限、またはAPIが無効)';
+  else if(status===404)why='このモデルは見つかりません(名前が変わった可能性)';
+  else if(status===0)why='通信できませんでした(電波を確認)';
+  else why='エラー('+status+')';
+  return{why,detail:[msg,ids].filter(Boolean).join(' / ')};
+}
+async function geminiOnce(route,prompt,key){
+  const body={systemInstruction:{parts:[{text:route.search?AI_SYSTEM:AI_SYSTEM_NS}]},contents:[{role:'user',parts:[{text:route.search?prompt:prompt.replace(/Google検索で[^。]*。/g,'')}]}],generationConfig:{temperature:0.3}};
+  if(route.search)body.tools=[{google_search:{}}];
+  let res;
+  try{res=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${route.model}:generateContent`,{method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':key},body:JSON.stringify(body)});}
+  catch(e){return{ok:false,status:0,reason:aiReason(0,null)};}
+  let j=null;try{j=await res.json();}catch(e){}
+  if(!res.ok)return{ok:false,status:res.status,reason:aiReason(res.status,j)};
+  const cand=((j&&j.candidates)||[{}])[0];
+  const text=((cand.content||{}).parts||[]).map(p=>p.text||'').join('');
+  const src=((cand.groundingMetadata||{}).groundingChunks||[]).map(c=>c.web).filter(w=>w&&w.uri).slice(0,6).map(w=>({title:(w.title||'').slice(0,80),url:w.uri}));
+  return{ok:true,text,src};
+}
+async function callGemini(prompt){
+  const key=aiKey();const tried=[];
+  const last=lsGet(AIR,null);
+  const routes=last?[last,...AI_ROUTES.filter(r=>!(r.model===last.model&&r.search===last.search))]:AI_ROUTES;
+  for(const route of routes){
+    const r=await geminiOnce(route,prompt,key);
+    if(!r.ok){tried.push({route,status:r.status,reason:r.reason});
+      if(r.status===400&&/APIキー/.test(r.reason.why))break;            // キーが違うときは、他のモデルを試しても同じ
+      if(r.status===0)break;
+      continue;}
+    try{
+      const m=r.text.match(/```(?:json)?\s*(\{[\s\S]*?\})\s*```/);
+      const data=JSON.parse(m?m[1]:r.text.slice(r.text.indexOf('{'),r.text.lastIndexOf('}')+1));
+      lsSet(AIR,route);
+      const u=lsGet(AIU,{});lsSet(AIU,{date:todayStr(),n:(u.date===todayStr()?u.n:0)+1});
+      return{data,src:r.src,model:route.model,searched:route.search};
+    }catch(e){tried.push({route,status:200,reason:{why:'AIの答えを読み取れませんでした',detail:r.text.slice(0,80)}});}
+  }
+  const err=new Error('all failed');err.tried=tried;throw err;
+}
+function aiFailSheet(e){
+  const t=(e&&e.tried)||[];
+  openSheet(`<h2>AIに聞けませんでした</h2>
+    <p class="small">試したモデルと、Googleから返ってきた理由です。この画面のスクリーンショットをラムに送ってください(キーは写りません)。</p>
+    <ul class="small" style="padding-left:18px;display:grid;gap:6px">${t.map(x=>`<li><b>${esc(x.route.model)}(${x.route.search?'検索あり':'検索なし'})</b>:${esc(x.reason.why)}${x.reason.detail?`<br><span class="muted">Googleの返事: ${esc(x.reason.detail)}</span>`:''}</li>`).join('')||'<li>通信できませんでした</li>'}</ul>`,'',null);
+}
+async function aiTest(){
+  const key=aiKey();if(!key){toast('先にAIのキーを保存してください');return;}
+  openSheet('<h2>AIの接続テスト中…</h2><p class="small"><span class="spin"></span> モデルごとに、検索あり・なしで1回ずつ試しています(30秒ほど)。</p>','',null);
+  const rows=[];
+  for(const route of AI_ROUTES){
+    const r=await geminiOnce(route,'「OK」とだけ答えてください。',key);
+    rows.push({route,ok:r.ok,reason:r.reason});
+    if(!r.ok&&(r.status===0||(r.status===400&&/APIキー/.test(r.reason.why))))break;
+  }
+  const good=rows.find(x=>x.ok);if(good)lsSet(AIR,good.route);
+  openSheet(`<h2>AIの接続テストの結果</h2>
+    <ul class="small" style="padding-left:18px;display:grid;gap:6px">${rows.map(x=>`<li>${x.ok?'✅':'❌'} <b>${esc(x.route.model)}(${x.route.search?'検索あり':'検索なし'})</b>${x.ok?':使えます':`:${esc(x.reason.why)}${x.reason.detail?`<br><span class="muted">Googleの返事: ${esc(x.reason.detail)}</span>`:''}`}</li>`).join('')}</ul>
+    <p class="small">${good?`これからは「${esc(good.route.model)}(${good.route.search?'検索あり':'検索なし'})」から先に使います。${good.route.search?'':'検索なしのため、AIの答えに最新のニュースは入りません。'}`:'使えるモデルがありませんでした。この画面のスクリーンショットをラムに送ってください(キーは写りません)。'}</p>`,'',null);
 }
 const AI_TIMING_CLS={'買いの検討に良い':'good','待った方がよい':'wait','注意':'bad'};
 function aiAskBlock(i){
   const c=lsGet(AIC,{})[i.id];
   if(aiLoading.has(i.id))return `<div class="ai-ask"><p class="small"><span class="spin" aria-hidden="true"></span> AIが調べています(20〜60秒ほど)…</p></div>`;
-  const left=Math.max(0,AI_DAILY-aiUsed());
-  const btn=`<button class="btn ghost small" data-action="ai-ask" data-id="${esc(i.id)}">${c?'AIにもう一度聞く':'AIに詳しく聞く'}</button> <span class="small muted">今日あと${left}回</span>`;
+  const btn=`<button class="btn ghost small" data-action="ai-ask" data-id="${esc(i.id)}">${c?'AIにもう一度聞く':'AIに詳しく聞く'}</button> <span class="small muted">今日 ${aiUsed()}回利用</span>`;
   if(!c)return `<div class="ai-ask">${btn}</div>`;
   const d=c.data||{};const L=a=>(Array.isArray(a)?a:[]).filter(Boolean);
   return `<div class="ai-ask"><details open><summary>AIの解説(${mdDate(c.date)} ${esc(c.at||'')}・${esc(c.model||'Gemini')})</summary><div class="ai-answer">
+    ${c.searched===false?'<p class="small muted">※ 検索なしのモデルで答えています。「最近の出来事」は古いか、分からない場合があります。値動きの数字はアプリの最新の値です。</p>':''}
     ${d.timing?`<div class="timing ${AI_TIMING_CLS[d.timing]||'wait'}"><b>AIの見立て:${esc(d.timing)}</b>${d.confidence?` <span class="chip">確信度 ${esc(d.confidence)}</span>`:''}${d.timing_reason?`<p class="small">${esc(d.timing_reason)}</p>`:''}</div>`:''}
     ${d.company?`<span class="label">どんな会社?</span><p class="small">${esc(d.company)}</p>`:''}
     ${L(d.news).length?`<span class="label">最近の出来事</span><ul class="small">${L(d.news).map(x=>`<li>${esc(x)}</li>`).join('')}</ul>`:''}
@@ -939,11 +990,12 @@ function viewSettings(){
     <div class="grid2">${field('stopLoss','損切りライン',s.stopLoss,'この%下がったら知らせる','%')}${field('takeProfit','利益確定ライン',s.takeProfit,'この%上がったら知らせる','%')}</div>
   </div></section>
   <section class="card"><h2>AIに詳しく聞く(Gemini)</h2>
-    <p class="small muted">銘柄カードの「AIに詳しく聞く」を使うための設定です。Google AI Studio で作った無料のAPIキーを入れてください(支払い設定はしないでください)。1日20回まで使えます。</p>
+    <p class="small muted">銘柄カードの「AIに詳しく聞く」と市況の「AIに今の市況を聞く」を使うための設定です。Google AI Studio で作った無料のAPIキーを入れてください(支払い設定はしないでください)。検索付きで使えないときは、検索なしのモデルに自動で切り替えます。</p>
     <p class="small muted">キーは<b>このスマホの中だけ</b>に保存され、公開ページ・GitHub・バックアップファイルには入りません。AIに送るのは銘柄名と株価の数字だけで、資金や保有数は送りません。</p>
-    <div class="form">${aiKey()?`<p class="small">登録済み(末尾 <span class="num">${esc(aiKey().slice(-4))}</span>)・今日の利用 ${aiUsed()}/${AI_DAILY}回</p>`:''}
+    <div class="form">${aiKey()?`<p class="small">登録済み(末尾 <span class="num">${esc(aiKey().slice(-4))}</span>)・今日の利用 ${aiUsed()}回${lsGet(AIR,null)?`・先に使うモデル ${esc(lsGet(AIR,null).model)}(${lsGet(AIR,null).search?'検索あり':'検索なし'})`:''}</p>`:''}
       <div class="field"><label for="aiKeyIn">APIキー</label><input id="aiKeyIn" type="password" autocomplete="off" placeholder="${aiKey()?'入れ直すときだけ入力':'AI Studio でコピーしたキーを貼り付け'}"></div>
-      <div class="row" style="justify-content:flex-start;flex-wrap:wrap"><button class="btn small" data-action="ai-key-save">保存</button>${aiKey()?'<button class="btn ghost small" data-action="ai-key-del">キーを削除</button>':''}</div>
+      <div class="row" style="justify-content:flex-start;flex-wrap:wrap"><button class="btn small" data-action="ai-key-save">保存</button>${aiKey()?'<button class="btn ghost small" data-action="ai-test">接続テスト</button><button class="btn ghost small" data-action="ai-key-del">キーを削除</button>':''}</div>
+      <p class="small muted">「接続テスト」は、どのモデルが検索あり・なしで使えるかを1回ずつ試して、使えるものを自動で選びます(7回ほど使います)。</p>
     </div></section>
   <section class="card"><h2>為替</h2><div class="form">
     ${field('usdjpy','ドル円(予備)',s.usdjpy,MKT&&MKT.usdjpy?`いまは自動取得した ${MKT.usdjpy}円 を使っています。この欄は、自動取得できなかったときだけ使います`:'米国株の評価額の計算に使います','円')}
@@ -1100,6 +1152,7 @@ document.addEventListener('click',e=>{
   if(act==='ai-ask'){askAI(a.dataset.id);return;}
   if(act==='ai-market'){askMarketAI();return;}
   if(act==='refresh'){refreshAll();return;}
+  if(act==='ai-test'){aiTest();return;}
   if(act==='ai-key-save'){const el=document.getElementById('aiKeyIn');
     /* コピーで混ざる空白・改行・目に見えない文字を取り除く。キーの形はGoogleが変えることがあるので厳しく決めつけない */
     const v=(el&&el.value||'').replace(/[\s​-‍⁠﻿]/g,'');
