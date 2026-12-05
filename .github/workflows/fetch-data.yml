@@ -28,6 +28,10 @@ jobs:
       - run: pip install -r requirements.txt
       - name: 株価・財務データの取得
         run: python scripts/fetch_data.py
+      - name: ニュース見出しの取得(Google ニュース。AIに渡す材料)
+        run: python scripts/news.py
+        continue-on-error: true
+        timeout-minutes: 8
       - name: Gemini による市況判定と通知
         run: python -u scripts/ai_market.py
         continue-on-error: true   # AIが失敗しても、株価データは保存する
