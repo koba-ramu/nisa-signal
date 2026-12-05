@@ -63,8 +63,12 @@ KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 # (Google の料金表: 無料枠の検索は「Flash と Flash-Lite で合わせて1日500回」)
 MODELS = [m for m in [os.environ.get("GEMINI_MODEL"), "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-3.6-flash",
                       "gemini-flash-latest", "gemini-3.5-flash-lite", "gemini-flash-lite-latest"] if m]
-_model = {"name": None}
-_exhausted = set()   # 今日はもう使えないモデル(枠なし・1日の枠切れ)
+# 2026-12-05 取締役の接続テスト: このキーでは「検索付き」はどのモデルも使えず、検索なしの gemini-3.8-flash が使えた。
+# 検索付きがだめなときは、Google ニュースの見出し(scripts/news.py)を渡して、検索なしのモデルで答えさせる。
+MODELS_NS = ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-flash-latest"]
+_model = {"name": None, True: None, False: None}
+_exhausted = set()   # 今日はもう使えない (モデル, 検索の有無)(枠なし・1日の枠切れ)
+NEWS = ROOT / "data" / "news.json"
 
 SYSTEM = (
     "あなたは日本の個人投資家向けの市況アナリストです。"
@@ -75,17 +79,26 @@ SYSTEM = (
 )
 
 
-def gemini(prompt):
-    """Google検索つきで Gemini に問い合わせ、(本文, 出典リスト) を返す。使えるモデルを順に試す。"""
+SYSTEM_NS = (
+    "あなたは日本の個人投資家向けの市況アナリストです。今回はGoogle検索が使えません。"
+    "質問に書かれた数字とニュースの見出しだけを根拠にし、見出しにないことを事実として書かないでください。"
+    "あなたの役割は市況の説明で、売買の指示はしません。"
+    "出力は指定されたJSONだけにし、前後に説明文を付けないでください。日本語で答えてください。"
+)
+
+
+def gemini(prompt, search=True):
+    """Gemini に問い合わせ、(本文, 出典リスト) を返す。search=True は Google検索つき。使えるモデルを順に試す。"""
     body = {
-        "systemInstruction": {"parts": [{"text": SYSTEM}]},
+        "systemInstruction": {"parts": [{"text": SYSTEM if search else SYSTEM_NS}]},
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-        "tools": [{"google_search": {}}],
         "generationConfig": {"temperature": 0.2},
     }
+    if search:
+        body["tools"] = [{"google_search": {}}]
     # 前回成功したモデルを先に。そのモデルの枠が切れたら、残りのモデルを順に試す
-    order = ([_model["name"]] if _model["name"] else []) + MODELS
-    models = [m for i, m in enumerate(order) if m not in _exhausted and m not in order[:i]]
+    order = ([_model[search]] if _model[search] else []) + (MODELS if search else MODELS_NS)
+    models = [m for i, m in enumerate(order) if (m, search) not in _exhausted and m not in order[:i]]
     last = None
     for model in models:
         for attempt in range(2):
@@ -98,7 +111,7 @@ def gemini(prompt):
                 log("  ", last)
                 time.sleep(10)
                 continue
-            log(f"   {model} → {r.status_code}({time.time() - t:.0f}秒)")
+            log(f"   {model}{'' if search else '(検索なし)'} → {r.status_code}({time.time() - t:.0f}秒)")
             if r.status_code == 429:                                # 回数制限
                 msg = quota_message(r)
                 last = f"{model}: 429 {msg}"
@@ -107,7 +120,7 @@ def gemini(prompt):
                 if re.search(r"PerMinute|retry in", r.text) and attempt == 0:
                     time.sleep(40)
                     continue
-                _exhausted.add(model)
+                _exhausted.add((model, search))
                 break
             if r.status_code >= 500:                                # 混雑 → 待ってやり直す
                 last = f"{model}: {r.status_code}"
@@ -128,9 +141,10 @@ def gemini(prompt):
                 w = c.get("web") or {}
                 if w.get("uri") and len(sources) < 6:
                     sources.append({"title": (w.get("title") or "")[:80], "url": w["uri"]})
-            if _model["name"] != model:
-                log(f"   使うモデル: {model}")
-            _model["name"] = model
+            if _model[search] != model:
+                log(f"   使うモデル: {model}{'' if search else '(検索なし)'}")
+            _model[search] = model
+            _model["name"] = model + ("" if search else "(検索なし・ニュース見出しを渡して作成)")
             return text, sources
     if last and ": 429" in last:
         raise QuotaError("どのモデルも回数制限(429)で使えませんでした: " + last)
@@ -181,6 +195,14 @@ def clamp_int(v, lo, hi):
         return 0
 
 
+def load_headlines():
+    """news.py が集めた市況のニュース見出し(なければ空)。"""
+    try:
+        return json.loads(NEWS.read_text(encoding="utf-8")).get("market") or []
+    except Exception:
+        return []
+
+
 def summary(market):
     idx = market.get("indices", {})
     lines = [f"- {v['name']}: {v['price']}(前日比 {v['chg']:+.2f}%、{v['date']})" for v in idx.values() if v.get("chg") is not None]
@@ -193,14 +215,24 @@ def summary(market):
         '出力形式: {"lines": ["1行目(60字以内)", "2行目", "3行目"], '
         '"alerts": [{"text": "内容(50字以内)", "level": "高 または 中"}]}'
     )
-    data, sources = None, []
-    text, sources = gemini(prompt)
+    try:
+        text, sources = gemini(prompt)                 # まず Google検索つき
+    except Exception as e:
+        # 検索つきが使えないときは、Google ニュースの見出しを渡して検索なしのモデルで作る
+        heads = load_headlines()
+        if not heads:
+            raise
+        log("市況まとめ: 検索つきが使えないため、ニュース見出しを渡して検索なしで作成", e)
+        hl = "\n".join(f"- {h['d'][5:16].replace('T', ' ')} {h['t']}({h['s']})" for h in heads[:15])
+        prompt2 = (prompt.replace("あわせて、", "下のニュース見出しだけを根拠に、") + "\n\n直近のニュース見出し(Google ニュース):\n" + hl)
+        text, _ = gemini(prompt2, search=False)
+        sources = [{"title": f"{h['t'][:70]}({h['s']})", "url": h["u"]} for h in heads[:6] if h.get("u")]
     data = parse_json(text)
     out = {
         "lines": [str(x)[:90] for x in (data.get("lines") or [])][:3],
         "alerts": [{"text": str(a.get("text", ""))[:80], "level": "高" if a.get("level") == "高" else "中"}
                    for a in (data.get("alerts") or []) if a.get("text")][:5],
-        "sources": sources, "big": big,
+        "sources": sources, "big": big, "model": _model["name"],
     }
     return out
 

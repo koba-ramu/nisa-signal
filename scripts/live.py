@@ -15,6 +15,7 @@ import yfinance as yf
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fetch_data as FD        # 朝の処理と同じ計算を使う(判定の食い違いを防ぐ)
+import news as NW              # 市況のニュース見出し(AIに渡す材料)
 import signals as SG
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -110,6 +111,10 @@ def main():
             errors.append(f"{x['id']}: {e}")
     movers.sort(key=lambda mv: -abs(mv[2]))
     out["lines"] = comment(out["indices"], movers)
+    try:
+        out["headlines"] = NW.market_headlines()        # 市況のニュース見出し(「AIに今の市況を聞く」で使う)
+    except Exception as e:
+        errors.append(f"ニュース見出し: {e}")
     out["errors"] = errors[:10]
     OUT.parent.mkdir(exist_ok=True)
     OUT.write_text(json.dumps(out, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
