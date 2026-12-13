@@ -342,7 +342,8 @@ let MKT=null;
 const autoOf=i=>{
   const a=(MKT&&MKT.items&&MKT.items[i.id])||null;
   const l=liveNewer()&&LIVE.items?LIVE.items[i.id]:null;
-  return l&&!Array.isArray(l)&&a?Object.assign({},a,l,{live:true}):a;
+  if(l&&!Array.isArray(l))return Object.assign({},a||{},l,{live:true});
+  return a;
 };
 /* いまの株価と判定(live.json): 取引時間中に約10分おきに更新。朝のデータより新しければ、こちらを使う */
 let LIVE=null;
@@ -360,7 +361,7 @@ function metricsOf(i){
 }
 const mdDate=d=>d?`${+d.slice(5,7)}月${+d.slice(8,10)}日`:'';
 function dataStatus(){
-  if(!MKT)return'株価データを読み込めませんでした。手入力の値とサンプルの数字で表示しています。';
+  if(!MKT)return'株価データを読み込めませんでした。手入力の値とサンプルの数字で表示しています(画面の上で下に引っぱると読み直します)。';
   /* 株価指数(ドル円以外)の終値の日付のうち、いちばん新しいもの */
   const d=Object.entries(MKT.indices||{}).filter(([k,x])=>k!=='USDJPY'&&x&&x.date).map(([,x])=>x.date).sort().pop()||'';
   return `${mdDate(d)}の終値・${mdDate(MKT.updated.slice(0,10))} ${MKT.updated.slice(11,16)}更新`;
@@ -773,7 +774,7 @@ function viewHome(){
   const mkt=IX?`<section class="card">
     <div class="card-head"><h2>マーケット</h2><span class="small muted">${liveNewer()?`${mdDate(LIVE.updated.slice(0,10))} ${hm(LIVE.updated)}時点(日本株は約20分遅れ)`:esc(dataStatus())} <button class="link" data-action="refresh">更新</button></span></div>
     <div class="idx">${IDX.map(([k,l,d])=>{const x=IX[k];if(!x)return'';return `<div><div class="label">${l}</div><div class="num" style="font-size:17px;font-weight:600">${x.price.toLocaleString('ja-JP',{minimumFractionDigits:d,maximumFractionDigits:d})}</div><div class="num small ${x.chg>=0?'up':'down'}">${pct(x.chg)}</div></div>`;}).join('')}</div>
-  </section>`:`<div class="banner warn"><p>${esc(dataStatus())}</p></div>`;
+  </section>`:`<div class="banner warn"><p>${esc(dataStatus())} <button class="link" data-action="refresh">もう一度読み込む</button></p></div>`;
   return `${sampleBanner()}${shortWarn}${mkt}${aiSummaryCard()}${recCard}
   <section class="card">
     <div class="card-head"><h2>監視中の${STYLES[s.style].label}ランキング</h2><span class="small muted">おすすめ度の高い順</span></div>
@@ -872,7 +873,7 @@ function viewStocks(){
   const cards=R.map((x,n)=>instCard(x.i,L,n+1,x.score,x.fit)).join('')+list.filter(i=>!rankedIds.has(i.id)).map(i=>instCard(i,L)).join('');
   const scope=U.length?`<div class="seg" role="group" aria-label="表示する銘柄"><button type="button" data-scope="watch" aria-pressed="${!all}">監視中(${state.instruments.length})</button><button type="button" data-scope="all" aria-pressed="${all}">候補すべて(${U.length})</button></div>`:'';
   return `${sampleBanner()}${scope}
-  <p class="small muted">「${STYLES[state.settings.style].label}」スタイルのおすすめ度が高い順に並べています(上のボタンで切り替え)。米国株はドル円 ${fxRate()}円で円に換算しています。株価:${esc(dataStatus())}</p>
+  <p class="small muted">「${STYLES[state.settings.style].label}」スタイルのおすすめ度が高い順に並べています(上のボタンで切り替え)。米国株はドル円 ${fxRate()}円で円に換算しています。株価:${liveNewer()?`${mdDate(LIVE.updated.slice(0,10))} ${hm(LIVE.updated)}時点(日本株は約20分遅れ)`:esc(dataStatus())} <button class="link" data-action="refresh">更新</button></p>
   <section class="card"><details><summary>「${STYLES[state.settings.style].label}」の相性はこの${FACTORS[state.settings.style].length}つの観点で見ています</summary>
     <ul class="small" style="margin:8px 0 0;padding-left:18px;display:grid;gap:2px">${FACTORS[state.settings.style].map(([l,w])=>`<li>${l}<span class="muted num">(重み ${Math.round(w*100)}%)</span></li>`).join('')}</ul>
     <p class="small muted" style="margin-top:6px">投資信託は、長期ではコストの低さ・分散の広さ・規模・買い増しの好機の4つで見ます。各銘柄の「判定の根拠を見る」で、観点ごとの点数が確認できます。</p></details></section>
@@ -1023,7 +1024,7 @@ function viewSettings(){
       <button class="btn ghost small" data-action="reset">すべて初期化</button>
     </div>
   </section>
-  <p class="small muted" style="text-align:center">表示は判断の材料です。売買の最終判断はご自身で行ってください。<br>データ:${MKT?esc(MKT.source):'未取得'}<br>試作品 v0.12(ニュース見出し・いまの株価・指標による判定・AIに詳しく聞く)</p>`;
+  <p class="small muted" style="text-align:center">表示は判断の材料です。売買の最終判断はご自身で行ってください。<br>データ:${MKT?esc(MKT.source):'未取得'}<br>試作品 v0.12.1(ニュース見出し・いまの株価・指標による判定・AIに詳しく聞く)</p>`;
 }
 
 /* ---------- render ---------- */
@@ -1214,14 +1215,17 @@ render();
 /* 株価データ: 同じ場所の data/market.json。取れなければ GitHub の保存場所から直接読む */
 const RAW='https://raw.githubusercontent.com/koba-ramu/nisa-signal/main/data/market.json';
 const getJson=u=>fetch(u,{cache:'no-store'}).then(r=>r.ok?r.json():null);
-getJson('data/market.json').catch(()=>null)
-  .then(j=>j&&j.items?j:(location.hostname.endsWith('github.io')?getJson(RAW).catch(()=>null):null))
-  .then(j=>{if(j&&j.items){MKT=j;render();}});
+/* 読み込み先を順に試す(同じ場所 → GitHub の保存場所)。どこで開いても、取れるところから取る */
+const ONPAGES=location.hostname.endsWith('github.io');
+const getFirst=(urls,ok)=>urls.reduce((p,u)=>p.then(j=>ok(j)?j:getJson(u+'?t='+Date.now()).catch(()=>null)),Promise.resolve(null)).then(j=>ok(j)?j:null);
+const loadMarket=()=>getFirst(['data/market.json',RAW],j=>!!(j&&j.items));
+loadMarket().then(j=>{if(j){MKT=j;render();}});
 /* いまの株価と判定: 開いている間は3分おきに読み直す(GitHub側は取引時間中に約10分おきに live ブランチへ保存) */
-const LIVE_URL=location.hostname.endsWith('github.io')?'https://raw.githubusercontent.com/koba-ramu/nisa-signal/live/live.json':'data/live.json';
+const LIVE_RAW='https://raw.githubusercontent.com/koba-ramu/nisa-signal/live/live.json';
+const LIVE_URLS=ONPAGES?[LIVE_RAW]:['data/live.json',LIVE_RAW];
 function loadLive(force){
   if(!force&&document.visibilityState==='hidden')return Promise.resolve(false);
-  return getJson(LIVE_URL+'?t='+Date.now()).catch(()=>null).then(j=>{
+  return getFirst(LIVE_URLS,j=>!!(j&&j.updated)).then(j=>{
     if(!j||!j.updated||(LIVE&&LIVE.updated===j.updated))return false;
     LIVE=j;
     const typing=document.activeElement&&/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
@@ -1237,8 +1241,7 @@ let refreshing=false;
 async function refreshAll(){
   if(refreshing)return;refreshing=true;ptrShow(56,'更新中…',true);
   const before=(LIVE&&LIVE.updated)||(MKT&&MKT.updated)||'';
-  const m=await getJson('data/market.json?t='+Date.now()).catch(()=>null)
-    .then(j=>j&&j.items?j:(location.hostname.endsWith('github.io')?getJson(RAW+'?t='+Date.now()).catch(()=>null):null));
+  const m=await loadMarket();
   if(m&&m.items&&(!MKT||m.updated!==MKT.updated))MKT=m;
   await loadLive(true);
   render();
