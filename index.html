@@ -247,7 +247,7 @@ const STYLES={short:{label:'短期',tw:.6,aw:.4,ai:'短期への影響'},mid:{la
 const MARKET={us:'米国株',jp:'日本株',fund:'投資信託'};
 const FRAME={tsumitate:'つみたて投資枠',growth:'成長投資枠'};
 const KIND={buy:'買い検討',hold:'様子見',sell:'売り検討'};
-const DEF={capital:3000000,planTsumitate:1200000,planGrowth:1800000,monthlyLimit:2,buyMin:50000,buyMax:300000,stopLoss:10,takeProfit:20,priorLifetime:0,usdjpy:150,style:'mid'};
+const DEF={capital:3000000,planTsumitate:1200000,planGrowth:1800000,monthlyLimit:2,buyMin:50000,buyMax:300000,budgetOn:1,oddLot:0,stopLoss:10,takeProfit:20,priorLifetime:0,usdjpy:150,style:'mid'};
 
 /* Sample judgement values (stage 1 only). Replaced by real calculation in stage 3 and Gemini in stage 4. */
 function defaultInstruments(){
@@ -373,6 +373,15 @@ function valueOf(inst,qty){
   if(inst.market==='fund')return qty*p/10000;
   return qty*p;
 }
+/* 2026-12-16 取締役決定: 予算(1回の購入額の上限)で買える銘柄の中からおすすめする。
+   いちばん少なく買うときの金額 = 日本株は100株(「1株から買える」設定なら1株)、米国株は1株、投資信託は100円 */
+const lotOf=i=>i.market==='jp'&&!state.settings.oddLot?100:1;
+function minCost(i){
+  if(i.market==='fund')return 100;
+  const p=priceOf(i);if(p==null||isNaN(p))return null;
+  return i.market==='us'?p*fxRate():p*lotOf(i);
+}
+const inBudget=i=>{const s=state.settings;if(!s.budgetOn)return true;const c=minCost(i);return c==null||c<=s.buyMax;};
 
 /* ---------- NISA ledger ---------- */
 function ledger(){
@@ -759,7 +768,7 @@ function viewHome(){
   const s=state.settings;const L=ledger();const mt=monthTrades();
   const R=ranked(s.style);
   const heldIds=new Set(L.pos.map(p=>p.inst));
-  const buyRank=R.filter(x=>x.r.kind!=='sell'&&(s.style==='long'||x.i.market!=='fund')).sort(byRank).slice(0,5);
+  const buyRank=R.filter(x=>x.r.kind!=='sell'&&(s.style==='long'||x.i.market!=='fund')&&inBudget(x.i)).sort(byRank).slice(0,5);
   const sellRank=R.filter(x=>x.r.kind==='sell').sort((a,b)=>a.r.total-b.r.total||(heldIds.has(b.i.id)-heldIds.has(a.i.id)));
   const nBuy=R.filter(x=>x.r.kind==='buy').length,nSell=sellRank.length;
   const alerts=alertsList(L);
@@ -768,10 +777,12 @@ function viewHome(){
     <p class="small muted">${side!=='sell'?`おすすめ度 <b class="num" style="color:var(--ink)">${sgn(x.score)}</b> ・ ${esc(fitSummary(x.fit))}`:`総合点 <b class="num" style="color:var(--ink)">${sgn(x.r.total)}</b> ・ ${esc(x.r.reason||(x.r.techWhy||[]).join('。'))}`}</p>
     <div>${instById(x.i.id)?watchBtn(x.i.id,side==='sell'?'sell':'buy'):candBtn(x.i.id)}</div></div></div>`;
   const U=universe();
-  const rec=rankedList(U,s.style).filter(x=>x.r.kind!=='sell').sort(byRank).slice(0,3);
+  const UB=U.filter(inBudget);
+  const rec=rankedList(UB,s.style).filter(x=>x.r.kind!=='sell').sort(byRank).slice(0,3);
   const recCard=U.length?`<section class="card">
-    <div class="card-head"><h2>今日の${STYLES[s.style].label}おすすめ</h2><span class="small muted">候補${U.length}銘柄から</span></div>
-    <div class="list">${rec.map((x,n)=>rankRow(x,n+1,'rec')).join('')||'<p class="empty">おすすめできる銘柄がありません。</p>'}</div>
+    <div class="card-head"><h2>今日の${STYLES[s.style].label}おすすめ</h2><span class="small muted">${s.budgetOn?`予算内の${UB.length}銘柄から`:`候補${U.length}銘柄から`}</span></div>
+    ${budgetNote(U.length-UB.length)}
+    <div class="list">${rec.map((x,n)=>rankRow(x,n+1,'rec')).join('')||'<p class="empty">予算内でおすすめできる銘柄がありません。設定で予算を見直してください。</p>'}</div>
     <p class="small muted">候補は日本株・米国株の約100銘柄(半導体・AI関連を中心に、各業種の大型株)です。${rec.length&&rec.every(x=>x.r.kind!=='buy')?'いまは「買い検討」の銘柄がないため、おすすめ度の高い「様子見」の銘柄を出しています。':''} <button class="link" data-action="go-cands">候補すべての順位を見る</button></p>
   </section>`:'';
   const shortWarn=s.style==='short'?`<div class="banner warn"><p><b>短期スタイルの注意</b>:NISAでは売っても、その年のうちは枠が戻りません。売買を繰り返すと枠を早く使い切ってしまいます。</p></div>`:'';
@@ -860,7 +871,8 @@ function instCard(i,L,rank,score,fit){
     ${r.sample?'<p class="muted">※ サンプルの値です。</p>':''}</div></details>`;
   return `<article class="inst">
     <div class="row"><div>${rank?`<span class="inst-rank">${rank}位</span>`:''}<span class="inst-name">${esc(i.name)}</span><span class="inst-code">${esc(i.code)}</span></div><span class="pill ${r.kind}">${r.label}</span></div>
-    <div class="inst-meta"><span class="chip">${MARKET[i.market]}</span>${i.sector?`<span class="chip">${esc(i.sector)}</span>`:''}${score!=null?`<span>おすすめ度 <b class="num" style="color:var(--ink)">${sgn(score)}</b></span>`:''}</div>
+    <div class="inst-meta"><span class="chip">${MARKET[i.market]}</span>${i.sector?`<span class="chip">${esc(i.sector)}</span>`:''}${score!=null?`<span>おすすめ度 <b class="num" style="color:var(--ink)">${sgn(score)}</b></span>`:''}${(()=>{const c=minCost(i);if(c==null||i.market==='fund')return'';const over=c>state.settings.buyMax;
+      return `<span>最低 <b class="num" style="color:var(--ink)">${yen(c)}</b>(${lotOf(i)}株)</span>${over?'<span class="pill sell">予算オーバー</span>':''}`;})()}</div>
     ${autoOf(i)?(()=>{const a=autoOf(i),l=livePx(i.id);const p=l?l.price:a.price,c=l?l.chg:a.chg;return `<div class="price-line"><span>現在値</span><b class="num" style="color:var(--ink);font-size:16px">${Number(p).toLocaleString('ja-JP')}</b><span>${unitOf(i)}</span>${c!=null?`<span class="num ${c>=0?'up':'down'}">${pct(c)}</span>`:''}<span class="chip">${a.qt?`${qtLabel(a.qt)}の株価・${hm(LIVE.updated)}に取得`:l?`${hm(LIVE.updated)}時点・自動`:`${mdDate(a.date)}終値・自動`}</span></div>`;})()
       :`<div class="price-line"><label for="p-${esc(i.id)}">現在値</label><input class="num" id="p-${esc(i.id)}" type="number" inputmode="decimal" step="any" min="0" data-price="${esc(i.id)}" value="${i.price!=null?i.price:''}" placeholder="未入力"><span>${unitOf(i)}</span><span class="chip">手入力</span></div>`}
     ${holdHtml}
@@ -870,25 +882,31 @@ function instCard(i,L,rank,score,fit){
     <div class="row" style="justify-content:flex-start;flex-wrap:wrap">${!instById(i.id)?candBtn(i.id):`${stockScope==='all'?'<span class="chip">監視中</span>':''}${r.kind!=='none'?watchBtn(i.id,r.kind==='sell'?'sell':'buy'):''}<button class="link" data-action="del-inst" data-id="${esc(i.id)}">監視リストから外す</button>`}</div>
   </article>`;
 }
+/* 予算の説明の1行。予算外で外した数と、設定への近道 */
+function budgetNote(hidden){
+  const s=state.settings;
+  if(!s.budgetOn)return `<p class="small muted">予算での絞り込み:オフ <button class="link" data-action="go-settings">設定</button></p>`;
+  return `<p class="small muted">予算 <b class="num" style="color:var(--ink)">${man(s.buyMax)}</b> 以内で買える銘柄だけ(日本株は${s.oddLot?'1株':'100株'}・米国株は1株で計算)${hidden>0?`。予算を超える${hidden}銘柄は外しています`:''} <button class="link" data-action="go-settings">予算を変える</button></p>`;
+}
 function viewStocks(){
   const L=ledger();const isLong=state.settings.style==='long';
-  const U=universe();const all=stockScope==='all'&&U.length>0;
+  const U0=universe();const U=U0.filter(inBudget);const all=stockScope==='all'&&U0.length>0;
   const list=all?U:state.instruments;
   const R=rankedList(list,state.settings.style).sort((a,b)=>isLong?byRank(a,b):((a.i.market==='fund')-(b.i.market==='fund'))||byRank(a,b));
   const rankedIds=new Set(R.map(x=>x.i.id));
   const cards=R.map((x,n)=>instCard(x.i,L,n+1,x.score,x.fit)).join('')+list.filter(i=>!rankedIds.has(i.id)).map(i=>instCard(i,L)).join('');
-  const scope=U.length?`<div class="seg" role="group" aria-label="表示する銘柄"><button type="button" data-scope="watch" aria-pressed="${!all}">監視中(${state.instruments.length})</button><button type="button" data-scope="all" aria-pressed="${all}">候補すべて(${U.length})</button></div>`:'';
-  return `${sampleBanner()}${scope}
+  const scope=U0.length?`<div class="seg" role="group" aria-label="表示する銘柄"><button type="button" data-scope="watch" aria-pressed="${!all}">監視中(${state.instruments.length})</button><button type="button" data-scope="all" aria-pressed="${all}">${state.settings.budgetOn?`予算内の候補(${U.length})`:`候補すべて(${U.length})`}</button></div>`:'';
+  return `${sampleBanner()}${scope}${all?budgetNote(U0.length-U.length):''}
   <p class="small muted">「${STYLES[state.settings.style].label}」スタイルのおすすめ度が高い順に並べています(上のボタンで切り替え)。米国株はドル円 ${fxRate()}円で円に換算しています。株価:${liveNewer()?`${mdDate(LIVE.updated.slice(0,10))} ${hm(LIVE.updated)}時点(日本株は約20分遅れ)`:esc(dataStatus())} <button class="link" data-action="refresh">更新</button></p>
   <section class="card"><details><summary>「${STYLES[state.settings.style].label}」の相性はこの${FACTORS[state.settings.style].length}つの観点で見ています</summary>
     <ul class="small" style="margin:8px 0 0;padding-left:18px;display:grid;gap:2px">${FACTORS[state.settings.style].map(([l,w])=>`<li>${l}<span class="muted num">(重み ${Math.round(w*100)}%)</span></li>`).join('')}</ul>
     <p class="small muted" style="margin-top:6px">投資信託は、長期ではコストの低さ・分散の広さ・規模・買い増しの好機の4つで見ます。各銘柄の「判定の根拠を見る」で、観点ごとの点数が確認できます。</p></details></section>
   ${cards?`<div class="list">${cards}</div>`:'<p class="empty">監視している銘柄がありません。下から追加してください。</p>'}
-  ${U.length?`<section class="card">
+  ${U0.length?`<section class="card">
     <h2>候補から監視に追加</h2>
     <form class="form" id="addCand">
-      <div class="field"><label for="ac-sel">候補の銘柄(毎朝採点している${U.length}銘柄)</label>
-      <select id="ac-sel">${['jp','us'].map(mk=>`<optgroup label="${MARKET[mk]}">${U.filter(i=>i.market===mk&&!instById(i.id)).map(i=>`<option value="${esc(i.id)}">${esc(i.name)}(${esc(i.code)}・${esc(i.sector||'')})</option>`).join('')}</optgroup>`).join('')}</select></div>
+      <div class="field"><label for="ac-sel">候補の銘柄(毎朝採点している${U0.length}銘柄)</label>
+      <select id="ac-sel">${['jp','us'].map(mk=>`<optgroup label="${MARKET[mk]}">${U0.filter(i=>i.market===mk&&!instById(i.id)).map(i=>`<option value="${esc(i.id)}">${esc(i.name)}(${esc(i.code)}・${esc(i.sector||'')})</option>`).join('')}</optgroup>`).join('')}</select></div>
       <div><button class="btn" type="submit">監視に追加</button></div>
     </form>
   </section>`:''}
@@ -1001,7 +1019,11 @@ function viewSettings(){
   </div></section>
   <section class="card"><h2>売買の条件</h2><div class="form">
     ${field('monthlyLimit','月の売買回数の上限',s.monthlyLimit,'超えそうになると警告します','回')}
-    <div class="grid2">${field('buyMin','1回の購入額(下限)',s.buyMin,'','円')}${field('buyMax','1回の購入額(上限)',s.buyMax,'','円')}</div>
+    <div class="grid2">${field('buyMin','1回の購入額(下限)',s.buyMin,'','円')}${field('buyMax','1回の購入額(上限)= 予算',s.buyMax,'おすすめはこの金額で買える銘柄から選びます','円')}</div>
+    <div class="grid2">
+      <div class="field"><label for="s-budgetOn">予算で銘柄を絞る</label><select id="s-budgetOn" data-set="budgetOn"><option value="1"${s.budgetOn?' selected':''}>絞る(予算内だけ表示)</option><option value="0"${s.budgetOn?'':' selected'}>絞らない(全部表示)</option></select></div>
+      <div class="field"><label for="s-oddLot">日本株の買い方</label><select id="s-oddLot" data-set="oddLot"><option value="0"${s.oddLot?'':' selected'}>100株単位(ふつう)</option><option value="1"${s.oddLot?' selected':''}>1株から(単元未満株)</option></select><span class="hint">証券会社の「S株」「ミニ株」「かぶミニ」などで1株から買うときは「1株から」</span></div>
+    </div>
     <div class="grid2">${field('stopLoss','損切りライン',s.stopLoss,'この%下がったら知らせる','%')}${field('takeProfit','利益確定ライン',s.takeProfit,'この%上がったら知らせる','%')}</div>
   </div></section>
   <section class="card"><h2>AIに詳しく聞く(Gemini)</h2>
@@ -1036,7 +1058,7 @@ function viewSettings(){
       <button class="btn ghost small" data-action="reset">すべて初期化</button>
     </div>
   </section>
-  <p class="small muted" style="text-align:center">表示は判断の材料です。売買の最終判断はご自身で行ってください。<br>データ:${MKT?esc(MKT.source):'未取得'}<br>試作品 v0.13.1(いまの株価の中継・ニュース見出し・いまの株価・指標による判定・AIに詳しく聞く)</p>`;
+  <p class="small muted" style="text-align:center">表示は判断の材料です。売買の最終判断はご自身で行ってください。<br>データ:${MKT?esc(MKT.source):'未取得'}<br>試作品 v0.14(予算で絞ったおすすめ・いまの株価の中継・ニュース見出し・いまの株価・指標による判定・AIに詳しく聞く)</p>`;
 }
 
 /* ---------- render ---------- */
@@ -1149,6 +1171,7 @@ document.addEventListener('click',e=>{
   const act=a.dataset.action;
   if(act==='cand-add'){addCandidate(a.dataset.id);return;}
   if(act==='go-cands'){tab='stocks';stockScope='all';render();window.scrollTo(0,0);return;}
+  if(act==='go-settings'){tab='settings';render();window.scrollTo(0,0);setTimeout(()=>{const el=document.getElementById('s-buyMax');if(el)el.scrollIntoView({block:'center'});},50);return;}
   if(act==='watch-add'){
     const i=instById(a.dataset.id);if(!i||openWatch(i.id))return;
     state.watch.push({id:'w'+Date.now(),inst:i.id,side:a.dataset.side==='sell'?'sell':'buy',addedAt:todayStr(),plan:a.dataset.side==='sell'?0:state.settings.buyMin,checks:{},memo:'',status:'open'});
