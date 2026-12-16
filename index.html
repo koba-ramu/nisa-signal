@@ -435,7 +435,7 @@ function timingBox(i,r){
   const [txt,cls]=TIMING[r.kind];const cur=i.market==='us'?'ドル':'円';
   const f=v=>Number(v).toLocaleString('ja-JP',{maximumFractionDigits:i.market==='us'?2:0});
   const dip=(a.signs||[]).includes('dip');
-  return `<div class="timing ${cls}"><b>${STYLES[r.st].label}で見ると:${txt}</b>${dip?' <span class="chip">押し目</span>':''}${a.live?` <span class="chip">${hm(LIVE.updated)}の株価で判定</span>`:''}
+  return `<div class="timing ${cls}"><b>${STYLES[r.st].label}で見ると:${txt}</b>${dip?' <span class="chip">押し目</span>':''}${a.live?` <span class="chip">${LIVE.relay&&LIVE.judged?`判定は${mdDate(LIVE.judged.slice(0,10))} ${hm(LIVE.judged)}の株価で計算`:`${hm(LIVE.updated)}の株価で判定`}</span>`:''}
     <p class="small">指標の点数 <b class="num">${r.total>0?'+':''}${r.total.toFixed(1)}</b>(−2〜+2)。良い点・気になる点は下の「判定の根拠」で見られます。</p>
     ${a.tp&&i.market!=='fund'?`<p class="small">値動きに合わせた目安(数日〜数週間の売買向け):利確 <b class="num">${f(a.tp)}${cur}</b>・損切り <b class="num">${f(a.sl)}${cur}</b><span class="muted">(1日の平均の値幅 ${a.atr}% をもとに計算。小林さんのコードの考え方)</span></p>`:''}</div>`;
 }
@@ -546,7 +546,7 @@ function aiSummaryCard(){
   const ai=MKT&&MKT.ai;const s=ai&&ai.summary&&(ai.summary.lines||[]).length?ai.summary:null;
   if(!s&&!LIVE)return'';
   const al=s?(s.alerts||[]).map(a=>`<li><span class="pill ${a.level==='高'?'warn':'hold'}" style="font-size:11px;padding:1px 8px">${a.level==='高'?'重要':'注意'}</span> ${esc(a.text)}</li>`).join(''):'';
-  const live=LIVE&&(LIVE.lines||[]).length&&liveNewer()?`<span class="label">いまの市況(${mdDate(LIVE.updated.slice(0,10))} ${hm(LIVE.updated)}時点・数字から自動)</span>
+  const live=LIVE&&(LIVE.lines||[]).length&&liveNewer()?`<span class="label">いまの市況(${mdDate((LIVE.linesAt||LIVE.updated).slice(0,10))} ${hm(LIVE.linesAt||LIVE.updated)}時点・数字から自動)</span>
     <ul class="ailines">${LIVE.lines.map(l=>`<li>${esc(l)}</li>`).join('')}</ul>`:'';
   return `<section class="card">
     <div class="card-head"><h2>市況</h2><span class="small muted">取引時間中は約10分おきに更新</span></div>
@@ -604,6 +604,12 @@ function aiHotCard(){
 const AIK='nisa-gemini-key',AIC='nisa-ai-cache',AIU='nisa-ai-usage',AI_DAILY=20;
 const lsGet=(k,d)=>{try{const v=localStorage.getItem(k);return v==null?d:JSON.parse(v);}catch(e){return d;}};
 const lsSet=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v));}catch(e){}};
+/* いまの株価の中継(Cloudflare)のURL。このスマホの中だけに保存 */
+const RELAY_DEFAULT='';
+const RK='nisa-relay-url';
+const relayUrl=()=>String(lsGet(RK,'')||RELAY_DEFAULT||'').trim().replace(/\/+$/,'');
+const isoJST=sec=>new Date(sec*1000+9*3600000).toISOString().slice(0,16)+'+09:00';
+const qtLabel=sec=>{const s=isoJST(sec),today=isoJST(Date.now()/1000).slice(0,10);return (s.slice(0,10)===today?'':mdDate(s.slice(0,10))+' ')+hm(s);};
 const aiKey=()=>lsGet(AIK,'');
 const aiUsed=()=>{const u=lsGet(AIU,{});return u.date===todayStr()?u.n:0;};
 const aiLoading=new Set();
@@ -855,7 +861,7 @@ function instCard(i,L,rank,score,fit){
   return `<article class="inst">
     <div class="row"><div>${rank?`<span class="inst-rank">${rank}位</span>`:''}<span class="inst-name">${esc(i.name)}</span><span class="inst-code">${esc(i.code)}</span></div><span class="pill ${r.kind}">${r.label}</span></div>
     <div class="inst-meta"><span class="chip">${MARKET[i.market]}</span>${i.sector?`<span class="chip">${esc(i.sector)}</span>`:''}${score!=null?`<span>おすすめ度 <b class="num" style="color:var(--ink)">${sgn(score)}</b></span>`:''}</div>
-    ${autoOf(i)?(()=>{const a=autoOf(i),l=livePx(i.id);const p=l?l.price:a.price,c=l?l.chg:a.chg;return `<div class="price-line"><span>現在値</span><b class="num" style="color:var(--ink);font-size:16px">${Number(p).toLocaleString('ja-JP')}</b><span>${unitOf(i)}</span>${c!=null?`<span class="num ${c>=0?'up':'down'}">${pct(c)}</span>`:''}<span class="chip">${l?`${hm(LIVE.updated)}時点・自動`:`${mdDate(a.date)}終値・自動`}</span></div>`;})()
+    ${autoOf(i)?(()=>{const a=autoOf(i),l=livePx(i.id);const p=l?l.price:a.price,c=l?l.chg:a.chg;return `<div class="price-line"><span>現在値</span><b class="num" style="color:var(--ink);font-size:16px">${Number(p).toLocaleString('ja-JP')}</b><span>${unitOf(i)}</span>${c!=null?`<span class="num ${c>=0?'up':'down'}">${pct(c)}</span>`:''}<span class="chip">${a.qt?`${qtLabel(a.qt)}時点・自動`:l?`${hm(LIVE.updated)}時点・自動`:`${mdDate(a.date)}終値・自動`}</span></div>`;})()
       :`<div class="price-line"><label for="p-${esc(i.id)}">現在値</label><input class="num" id="p-${esc(i.id)}" type="number" inputmode="decimal" step="any" min="0" data-price="${esc(i.id)}" value="${i.price!=null?i.price:''}" placeholder="未入力"><span>${unitOf(i)}</span><span class="chip">手入力</span></div>`}
     ${holdHtml}
     ${timingBox(i,r)}
@@ -1006,6 +1012,12 @@ function viewSettings(){
       <div class="row" style="justify-content:flex-start;flex-wrap:wrap"><button class="btn small" data-action="ai-key-save">保存</button>${aiKey()?'<button class="btn ghost small" data-action="ai-test">接続テスト</button><button class="btn ghost small" data-action="ai-key-del">キーを削除</button>':''}</div>
       <p class="small muted">「接続テスト」は、どのモデルが検索あり・なしで使えるかを1回ずつ試して、使えるものを自動で選びます(7回ほど使います)。</p>
     </div></section>
+  <section class="card"><h2>いまの株価(中継)</h2>
+    <p class="small muted">Google Apps Script で作った中継のURLを入れると、画面を下に引っぱる(または「更新」を押す)たびに Yahoo Finance からいまの株価を取ります。自動では取りません。Google コラボで yfinance を動かしたときと同じ情報元です(日本株は約20分遅れ)。中継には株価の記号だけを送り、資金や保有は送りません。</p>
+    <div class="form">${relayUrl()?`<p class="small">登録済み: <span class="num" style="word-break:break-all">${esc(relayUrl())}</span></p>`:'<p class="small">未登録(GitHub が集めたデータを表示中。更新は1日数回)</p>'}
+      <div class="field"><label for="relayIn">中継のURL</label><input id="relayIn" type="url" autocomplete="off" inputmode="url" placeholder="https://script.google.com/macros/s/…/exec"></div>
+      <div class="row" style="justify-content:flex-start;flex-wrap:wrap"><button class="btn small" data-action="relay-save">保存して試す</button>${relayUrl()&&lsGet(RK,'')?'<button class="btn ghost small" data-action="relay-del">削除</button>':''}</div>
+    </div></section>
   <section class="card"><h2>為替</h2><div class="form">
     ${field('usdjpy','ドル円(予備)',s.usdjpy,MKT&&MKT.usdjpy?`いまは自動取得した ${MKT.usdjpy}円 を使っています。この欄は、自動取得できなかったときだけ使います`:'米国株の評価額の計算に使います','円')}
   </div></section>
@@ -1024,7 +1036,7 @@ function viewSettings(){
       <button class="btn ghost small" data-action="reset">すべて初期化</button>
     </div>
   </section>
-  <p class="small muted" style="text-align:center">表示は判断の材料です。売買の最終判断はご自身で行ってください。<br>データ:${MKT?esc(MKT.source):'未取得'}<br>試作品 v0.12.1(ニュース見出し・いまの株価・指標による判定・AIに詳しく聞く)</p>`;
+  <p class="small muted" style="text-align:center">表示は判断の材料です。売買の最終判断はご自身で行ってください。<br>データ:${MKT?esc(MKT.source):'未取得'}<br>試作品 v0.13(いまの株価の中継・ニュース見出し・いまの株価・指標による判定・AIに詳しく聞く)</p>`;
 }
 
 /* ---------- render ---------- */
@@ -1162,6 +1174,13 @@ document.addEventListener('click',e=>{
   if(act==='ai-market'){askMarketAI();return;}
   if(act==='refresh'){refreshAll();return;}
   if(act==='ai-test'){aiTest();return;}
+  if(act==='relay-save'){const el=document.getElementById('relayIn');let v=(el&&el.value||'').replace(/[\s​-‍⁠﻿]/g,'').replace(/\/+$/,'');
+    if(!v&&relayUrl())v=relayUrl();
+    if(!/^https:\/\/[\x21-\x7E]{4,200}$/.test(v)){toast('https:// から始まる中継のURLを入れてください');return;}
+    const old=lsGet(RK,'');lsSet(RK,v);toast('中継につないでいます…');
+    fetchQuotes().then(ok=>{if(ok){render();toast(`つながりました。${hm(LIVE.updated)}の最新の株価を表示しています`);}
+      else{if(old)lsSet(RK,old);else{try{localStorage.removeItem(RK);}catch(e){}}render();toast('中継につながりませんでした。URLが「/exec」で終わっているか、アクセスできるユーザーが「全員」になっているか確かめてください');}});return;}
+  if(act==='relay-del'){try{localStorage.removeItem(RK);}catch(e){}LIVE=BASE;render();toast('中継のURLを削除しました');return;}
   if(act==='ai-key-save'){const el=document.getElementById('aiKeyIn');
     /* コピーで混ざる空白・改行・目に見えない文字を取り除く。キーの形はGoogleが変えることがあるので厳しく決めつけない */
     const v=(el&&el.value||'').replace(/[\s​-‍⁠﻿]/g,'');
@@ -1220,18 +1239,59 @@ const ONPAGES=location.hostname.endsWith('github.io');
 const getFirst=(urls,ok)=>urls.reduce((p,u)=>p.then(j=>ok(j)?j:getJson(u+'?t='+Date.now()).catch(()=>null)),Promise.resolve(null)).then(j=>ok(j)?j:null);
 const loadMarket=()=>getFirst(['data/market.json',RAW],j=>!!(j&&j.items));
 loadMarket().then(j=>{if(j){MKT=j;render();}});
-/* いまの株価と判定: 開いている間は3分おきに読み直す(GitHub側は取引時間中に約10分おきに live ブランチへ保存) */
+const softRender=()=>{const typing=document.activeElement&&/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
+  if(!typing&&sheet.hidden&&(tab==='home'||tab==='stocks'))render();};
+/* GitHub が集めた判定つきのデータ(live.json)。GitHub の自動実行は混雑で1日数回しか動かないことがあるので、判定の材料として使う */
 const LIVE_RAW='https://raw.githubusercontent.com/koba-ramu/nisa-signal/live/live.json';
 const LIVE_URLS=ONPAGES?[LIVE_RAW]:['data/live.json',LIVE_RAW];
+let BASE=null;
 function loadLive(force){
   if(!force&&document.visibilityState==='hidden')return Promise.resolve(false);
   return getFirst(LIVE_URLS,j=>!!(j&&j.updated)).then(j=>{
-    if(!j||!j.updated||(LIVE&&LIVE.updated===j.updated))return false;
+    if(!j||!j.updated||(BASE&&BASE.updated===j.updated))return false;
+    BASE=j;
+    if(LIVE&&LIVE.relay&&LIVE.updated>=j.updated)return false;   // 中継で取った株価の方が新しい
     LIVE=j;
-    const typing=document.activeElement&&/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
-    if(force||(!typing&&sheet.hidden&&(tab==='home'||tab==='stocks')))render();
+    if(force)render();else softRender();
     return true;
   });
+}
+/* ---------- いまの株価(中継): Google Apps Script の中継を通して、Yahoo Finance から直接いまの株価を取る ----------
+   2026-12-15 取締役決定: 取るのは「引っぱったとき」と「更新」を押したときだけ(自動では取らない。回数の上限を気にしなくてよい)。
+   判定の点数・利確と損切りの目安は、GitHub が最後に計算したもの */
+const IDX_TK={N225:'^N225',SPX:'^GSPC',SOX:'^SOX',USDJPY:'JPY=X'};
+const tkOf=(id,mk)=>mk==='jp'?id+'.T':mk==='us'?id:null;
+let quoting=null;
+function quoteSymbols(){
+  const m={};
+  Object.entries((MKT&&MKT.items)||{}).forEach(([id,x])=>{const t=tkOf(id,x.market);if(t)m[t]=['i',id];});
+  state.instruments.forEach(i=>{const t=tkOf(i.id,i.market);if(t)m[t]=['i',i.id];});
+  Object.entries(IDX_TK).forEach(([k,t])=>{m[t]=['x',k];});
+  return m;
+}
+function fetchQuotes(){
+  const u=relayUrl();if(!u)return Promise.resolve(false);
+  if(quoting)return quoting;
+  const map=quoteSymbols(),syms=Object.keys(map);
+  const ac=typeof AbortController!=='undefined'?new AbortController():null;const tm=ac&&setTimeout(()=>ac.abort(),25000);
+  quoting=fetch(u+(u.includes('?')?'&':'?')+'s='+syms.map(encodeURIComponent).join(','),{cache:'no-store',signal:ac?ac.signal:undefined})
+    .then(r=>r.ok?r.json():null).catch(()=>null).then(j=>{if(tm)clearTimeout(tm);
+    if(!j||!j.q||!Object.keys(j.q).length)return false;
+    const base=(BASE&&BASE.updated&&(!MKT||!MKT.updated||BASE.updated>MKT.updated))?BASE:null;
+    const L={updated:isoJST(j.t),relay:true,judged:(base&&base.updated)||(MKT&&MKT.updated)||'',
+      linesAt:base?base.updated:'',lines:base?(base.lines||[]):[],headlines:base?base.headlines:null,
+      usdjpy:(base&&base.usdjpy)||(MKT&&MKT.usdjpy)||null,items:{},indices:{}};
+    Object.entries((base&&base.items)||{}).forEach(([k,v])=>{if(v&&!Array.isArray(v))L.items[k]=v;});
+    Object.entries((base&&base.indices)||(MKT&&MKT.indices)||{}).forEach(([k,v])=>{L.indices[k]=Object.assign({},v);});
+    for(const [s,q] of Object.entries(j.q)){
+      const ref=map[s];if(!ref||q.p==null)continue;
+      const chg=q.pc?Math.round((q.p/q.pc-1)*10000)/100:null,date=q.t?isoJST(q.t).slice(0,10):'';
+      if(ref[0]==='i')L.items[ref[1]]=Object.assign({},L.items[ref[1]]||{},{price:q.p,chg,date,qt:q.t});
+      else{L.indices[ref[1]]=Object.assign({},L.indices[ref[1]]||{},{price:q.p,chg,date});if(ref[1]==='USDJPY')L.usdjpy=Math.round(q.p*100)/100;}
+    }
+    LIVE=L;return true;
+  }).finally(()=>{quoting=null;});
+  return quoting;
 }
 loadLive();setInterval(loadLive,3*60000);
 document.addEventListener('visibilitychange',()=>loadLive());
@@ -1244,9 +1304,12 @@ async function refreshAll(){
   const m=await loadMarket();
   if(m&&m.items&&(!MKT||m.updated!==MKT.updated))MKT=m;
   await loadLive(true);
+  const q=relayUrl()?await fetchQuotes():null;
   render();
   const now=liveNewer()?LIVE.updated:(MKT&&MKT.updated)||'';
-  toast(!now?'データを読み込めませんでした。電波を確認してください':now!==before?`${mdDate(now.slice(0,10))} ${hm(now)}時点のデータに更新しました`:`すでに最新です(${mdDate(now.slice(0,10))} ${hm(now)}時点)`);
+  toast(q?`${hm(now)}の最新の株価に更新しました(日本株は約20分遅れ)`
+    :q===false?'株価の中継につながりませんでした。GitHub が集めたデータを表示しています'
+    :!now?'データを読み込めませんでした。電波を確認してください':now!==before?`${mdDate(now.slice(0,10))} ${hm(now)}時点のデータに更新しました`:`すでに最新です(${mdDate(now.slice(0,10))} ${hm(now)}時点)。設定で「いまの株価(中継)」を入れると、引っぱるたびに最新の株価を取れます`);
   refreshing=false;ptrShow(0);
 }
 const ptr=document.getElementById('ptr'),ptrText=document.getElementById('ptrText');
