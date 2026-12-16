@@ -861,7 +861,7 @@ function instCard(i,L,rank,score,fit){
   return `<article class="inst">
     <div class="row"><div>${rank?`<span class="inst-rank">${rank}位</span>`:''}<span class="inst-name">${esc(i.name)}</span><span class="inst-code">${esc(i.code)}</span></div><span class="pill ${r.kind}">${r.label}</span></div>
     <div class="inst-meta"><span class="chip">${MARKET[i.market]}</span>${i.sector?`<span class="chip">${esc(i.sector)}</span>`:''}${score!=null?`<span>おすすめ度 <b class="num" style="color:var(--ink)">${sgn(score)}</b></span>`:''}</div>
-    ${autoOf(i)?(()=>{const a=autoOf(i),l=livePx(i.id);const p=l?l.price:a.price,c=l?l.chg:a.chg;return `<div class="price-line"><span>現在値</span><b class="num" style="color:var(--ink);font-size:16px">${Number(p).toLocaleString('ja-JP')}</b><span>${unitOf(i)}</span>${c!=null?`<span class="num ${c>=0?'up':'down'}">${pct(c)}</span>`:''}<span class="chip">${a.qt?`${qtLabel(a.qt)}時点・自動`:l?`${hm(LIVE.updated)}時点・自動`:`${mdDate(a.date)}終値・自動`}</span></div>`;})()
+    ${autoOf(i)?(()=>{const a=autoOf(i),l=livePx(i.id);const p=l?l.price:a.price,c=l?l.chg:a.chg;return `<div class="price-line"><span>現在値</span><b class="num" style="color:var(--ink);font-size:16px">${Number(p).toLocaleString('ja-JP')}</b><span>${unitOf(i)}</span>${c!=null?`<span class="num ${c>=0?'up':'down'}">${pct(c)}</span>`:''}<span class="chip">${a.qt?`${qtLabel(a.qt)}の株価・${hm(LIVE.updated)}に取得`:l?`${hm(LIVE.updated)}時点・自動`:`${mdDate(a.date)}終値・自動`}</span></div>`;})()
       :`<div class="price-line"><label for="p-${esc(i.id)}">現在値</label><input class="num" id="p-${esc(i.id)}" type="number" inputmode="decimal" step="any" min="0" data-price="${esc(i.id)}" value="${i.price!=null?i.price:''}" placeholder="未入力"><span>${unitOf(i)}</span><span class="chip">手入力</span></div>`}
     ${holdHtml}
     ${timingBox(i,r)}
@@ -1036,7 +1036,7 @@ function viewSettings(){
       <button class="btn ghost small" data-action="reset">すべて初期化</button>
     </div>
   </section>
-  <p class="small muted" style="text-align:center">表示は判断の材料です。売買の最終判断はご自身で行ってください。<br>データ:${MKT?esc(MKT.source):'未取得'}<br>試作品 v0.13(いまの株価の中継・ニュース見出し・いまの株価・指標による判定・AIに詳しく聞く)</p>`;
+  <p class="small muted" style="text-align:center">表示は判断の材料です。売買の最終判断はご自身で行ってください。<br>データ:${MKT?esc(MKT.source):'未取得'}<br>試作品 v0.13.1(いまの株価の中継・ニュース見出し・いまの株価・指標による判定・AIに詳しく聞く)</p>`;
 }
 
 /* ---------- render ---------- */
@@ -1289,6 +1289,7 @@ function fetchQuotes(){
       if(ref[0]==='i')L.items[ref[1]]=Object.assign({},L.items[ref[1]]||{},{price:q.p,chg,date,qt:q.t});
       else{L.indices[ref[1]]=Object.assign({},L.indices[ref[1]]||{},{price:q.p,chg,date});if(ref[1]==='USDJPY')L.usdjpy=Math.round(q.p*100)/100;}
     }
+    L.got=Object.keys(j.q).filter(s=>map[s]).length;L.want=syms.length;
     LIVE=L;return true;
   }).finally(()=>{quoting=null;});
   return quoting;
@@ -1307,7 +1308,7 @@ async function refreshAll(){
   const q=relayUrl()?await fetchQuotes():null;
   render();
   const now=liveNewer()?LIVE.updated:(MKT&&MKT.updated)||'';
-  toast(q?`${hm(now)}の最新の株価に更新しました(日本株は約20分遅れ)`
+  toast(q?`${hm(now)}に最新の株価を取りました(${LIVE.got}/${LIVE.want}銘柄・日本株は約20分遅れ)`
     :q===false?'株価の中継につながりませんでした。GitHub が集めたデータを表示しています'
     :!now?'データを読み込めませんでした。電波を確認してください':now!==before?`${mdDate(now.slice(0,10))} ${hm(now)}時点のデータに更新しました`:`すでに最新です(${mdDate(now.slice(0,10))} ${hm(now)}時点)。設定で「いまの株価(中継)」を入れると、引っぱるたびに最新の株価を取れます`);
   refreshing=false;ptrShow(0);
